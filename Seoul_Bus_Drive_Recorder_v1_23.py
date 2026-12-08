@@ -3474,7 +3474,7 @@ class SeoulBusRecorder(QMainWindow):
 #   엑셀 워크시트에 스타일 적용.
 #   헤더 행(1행): 연파랑 배경(#DDEBF7) + 굵은 글자(11pt) + 가운데 정렬
 #   컬럼 너비: max(데이터 최대 글자 수, 헤더 글자 수) + 컬럼별 가산값
-#     데이터시각(+1), 운행시작/종료(+7), 정류소이름(번호)(+15), 노선(+8), 기타(+5)
+#     데이터시각(+1), 운행시작/종료(18 고정), 정류소이름(번호)(+15), 노선(+8), 기타(+5)
 # ──────────────────────────────────────────────────────────
     def _axs(self, ws, df):
         hf = PatternFill(start_color="DDEBF7", end_color="DDEBF7", fill_type="solid")
@@ -3482,7 +3482,7 @@ class SeoulBusRecorder(QMainWindow):
         ha = Alignment(horizontal='center', vertical='center')
         cw = {
             "데이터시각": lambda b: b + 1,
-            "운행시작/종료": lambda b: b + 7,
+            "운행시작/종료": lambda b: 18,   # 분석기 결과 파일과 같은 폭 ("운행시작 (n회)" 표시 공간)
             "정류소이름(번호)": lambda b: b + 15,
             "노선": lambda b: b + 8
         }
