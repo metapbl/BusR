@@ -1,4 +1,4 @@
-//! 작업 스레드 (원본 【6-24】~【6-48】, 【6-51】). `Client`·`Judge`·`Recorder`를 갖고 화면의 명령을 받아 알림을 보낸다.
+//! 작업 스레드 (원본 【6-25】~【6-47】, 【6-49】). `Client`·`Judge`·`Recorder`를 갖고 화면의 명령을 받아 알림을 보낸다.
 //!
 //! 화면은 확인 창(이전 기록 지우기, 예약 취소 확인 등)과 로그 문구를 맡고, 여기서는 정해진 일만 한다.
 //! 시계는 주입한다: 시험은 가짜 시계로 [`Session::command`]·[`Session::poll`]을 직접 부른다.
@@ -24,9 +24,9 @@ use crate::xlsx::Source;
 pub enum Command {
     /// 노선 준비 (시작 때, 인증키를 바꾼 뒤). 기록할 노선 (ID, 이름)
     LoadRoutes(Vec<(String, String)>),
-    /// API 호출 현황 (원본 【6-49】): [`Update::ApiStats`]로 답한다
+    /// API 호출 현황 (원본 【6-47】): [`Update::ApiStats`]로 답한다
     ApiStats,
-    /// 인증키 확인 (원본 【6-18】 `_test_key`, 메인→보조). 빈 보조 키는 부르지 않는다
+    /// 인증키 확인 (원본 【6-19】 `_test_key`, 메인→보조). 빈 보조 키는 부르지 않는다
     CheckKeys {
         main: String,
         back: String,
@@ -35,7 +35,7 @@ pub enum Command {
         main: String,
         back: String,
     },
-    /// 노선 목록에서 체크 (원본 【6-20-3】)
+    /// 노선 목록에서 체크 (DBR 원본 【6-20-3】)
     AddRoute {
         id: String,
         name: String,
@@ -46,17 +46,17 @@ pub enum Command {
     Start,
     /// 기록 중지. 중지 예약은 취소되고 저장하지 않은 기록을 저장한다
     Stop,
-    /// 갱신 주기(초). 다음 갱신 뒤부터 (원본 【6-32】)
+    /// 갱신 주기(초). 다음 갱신 뒤부터 (원본 【6-36】【6-46】)
     SetInterval(u64),
-    /// 엑셀 출처 표시 시트. 다음 저장부터 (원본 【6-25】)
+    /// 엑셀 출처 표시 시트. 다음 저장부터 (DBR 원본 【6-25】, busr 원본은 옵션 없이 늘 씀)
     SetSourceSheet(bool),
-    /// 시작 예약 시각, `None`이면 취소 (원본 【6-44】【6-45】)
+    /// 시작 예약 시각, `None`이면 취소 (원본 【6-26】【6-27】)
     ScheduleStart(Option<NaiveDateTime>),
-    /// 중지 예약 시각, `None`이면 취소 (원본 【6-46】【6-47】)
+    /// 중지 예약 시각, `None`이면 취소 (원본 【6-28】【6-29】)
     ScheduleStop(Option<NaiveDateTime>),
-    /// ini 저장 (화면 스레드에서 파일을 쓰지 않으려고, D025). 경로, 설정
+    /// ini 저장 (화면 스레드에서 파일을 쓰지 않으려고, DBR D025). 경로, 설정
     SaveConfig(PathBuf, Box<Config>),
-    /// 마지막 저장, 분석이 끝나기를 기다린 뒤 끝낸다 (원본 【6-51】)
+    /// 마지막 저장, 분석이 끝나기를 기다린 뒤 끝낸다 (원본 【6-49】)
     Quit,
 }
 
@@ -65,14 +65,14 @@ pub enum Command {
 pub enum Update {
     /// 판정이 알린 일
     Judge(Event),
-    /// 노선 준비 끝 (원본 【6-20】 "노선 초기화 완료"): 노선 목록과 그중 기록할 노선, 모두 (ID, 이름) 노선 번호 순.
-    /// 선택에서 목록에 없는 노선은 빠졌다 (원본은 이것을 ini에 저장). `types`: 노선 ID → 종류 코드 (D085)
+    /// 노선 준비 끝 (DBR 원본 【6-20】 "노선 초기화 완료"): 노선 목록과 그중 기록할 노선, 모두 (ID, 이름) 노선 번호 순.
+    /// 선택에서 목록에 없는 노선은 빠졌다 (원본은 이것을 ini에 저장). `types`: 노선 ID → 종류 코드 (DBR D085)
     RoutesReady {
         list: Vec<(String, String)>,
         selected: Vec<(String, String)>,
         types: HashMap<String, String>,
     },
-    /// 기록을 시작했다: 실시간 파일, 갱신 주기(초). 화면은 절전 안내도 함께 찍는다 (D044)
+    /// 기록을 시작했다: 실시간 파일, 갱신 주기(초). 화면은 절전 안내도 함께 찍는다 (DBR D044)
     Started {
         path: PathBuf,
         interval: u64,
@@ -92,13 +92,13 @@ pub enum Update {
         live: PathBuf,
         analysis: Result<(), AnalyzeError>,
     },
-    /// 완료 전환 실패. 다음 저장 때 다시 시도한다 (D047)
+    /// 완료 전환 실패. 다음 저장 때 다시 시도한다 (DBR D047)
     CompleteFailed(io::Error),
-    /// 갱신 간격이 주기+60초를 넘었다: PC 절전으로 `minutes`분 기록 공백 (D044)
+    /// 갱신 간격이 주기+60초를 넘었다: PC 절전으로 `minutes`분 기록 공백 (DBR D044)
     Woke {
         minutes: i64,
     },
-    /// ini를 저장하지 못했다 (원본은 조용히 넘어감, D047 경고)
+    /// ini를 저장하지 못했다 (원본은 조용히 넘어감, DBR D047 경고)
     ConfigFailed(ConfigError),
     /// [`Command::ApiStats`] 답: `Endpoint::ALL` 순 오늘·어제 호출 수
     ApiStats {
@@ -115,7 +115,7 @@ pub enum Update {
         start: bool,
         applied: bool,
     },
-    /// 기록 중 갱신 한 번을 마쳤다: 마친 시각, 다음 갱신 예정 (화면 상태 줄, D083)
+    /// 기록 중 갱신 한 번을 마쳤다: 마친 시각, 다음 갱신 예정 (화면 상태 줄, DBR D083)
     Refreshed {
         at: NaiveDateTime,
         next: NaiveDateTime,
@@ -146,7 +146,7 @@ pub struct Settings {
 pub type Clock = Box<dyn Fn() -> NaiveDateTime + Send>;
 pub type Sink = Box<dyn FnMut(Update) + Send>;
 
-/// 깨어남으로 보는 여유 (D044)
+/// 깨어남으로 보는 여유 (DBR D044)
 const WAKE_SLACK: TimeDelta = TimeDelta::seconds(60);
 /// 명령이 없어도 예약·깨어남을 보는 간격 (원본 예약 타이머 1초)
 const POLL: Duration = Duration::from_secs(1);
@@ -304,7 +304,7 @@ impl Session {
         }
     }
 
-    /// 기록 중이면 마지막 저장 (원본 【6-51】).
+    /// 기록 중이면 마지막 저장 (원본 【6-49】).
     pub fn quit(&mut self) {
         if let Some(mut recorder) = self.recorder.take() {
             self.finish_trips(&mut recorder);
@@ -312,7 +312,7 @@ impl Session {
         }
     }
 
-    /// 원본 【6-29】
+    /// 원본 【6-33】
     fn start(&mut self) {
         if self.recorder.is_some() {
             return;
@@ -347,7 +347,7 @@ impl Session {
         self.refreshed = now;
     }
 
-    /// 원본 【6-31】·【6-48】: 확인 창은 화면이 띄운다.
+    /// 원본 【6-35】·【6-30】: 확인 창은 화면이 띄운다.
     fn stop(&mut self) {
         let Some(mut recorder) = self.recorder.take() else {
             return;
@@ -357,7 +357,7 @@ impl Session {
         self.final_save(&mut recorder);
     }
 
-    /// 열린 바퀴를 도착 누락으로 남긴다 (D093).
+    /// 열린 바퀴를 도착 누락으로 남긴다 (DBR D093).
     fn finish_trips(&mut self, recorder: &mut Recorder) {
         let events = self.judge.finish();
         keep_records(recorder, &events);
@@ -374,7 +374,7 @@ impl Session {
         }
     }
 
-    /// 갱신 한 번 (원본 【6-32】【6-33】).
+    /// 갱신 한 번 (원본 【6-36】【6-37】).
     fn refresh(&mut self, now: NaiveDateTime) {
         let events = self.judge.step(&mut self.client, now);
         let Some(mut recorder) = self.recorder.take() else {

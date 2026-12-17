@@ -1,6 +1,6 @@
 //! 운행 판정 (busr 원본 【6-21】 노선 불러오기, 【6-38】 `_process_routes`, 【6-39】 `_record`).
 //!
-//! 갱신마다 [`Judge::step`]을 부른다. 출발: 새 바퀴의 버스를 처음 본 정류소에서 운행시작 (한 바퀴에 한 번, D094).
+//! 갱신마다 [`Judge::step`]을 부른다. 출발: 새 바퀴의 버스를 처음 본 정류소에서 운행시작 (한 바퀴에 한 번, DBR D094).
 //! 도착: 운행 중인 바퀴의 버스가 종점에 있으면 운행종료 (30분 안 중복 없음). 운행 시간이 끝난 노선은 첫차 5분 전까지
 //! 위치를 묻지 않는다.
 
@@ -35,7 +35,7 @@ pub fn type_label(rtype: &str) -> &'static str {
 pub enum Event {
     /// 운행 기록 한 행. `status`: 로그·기록 표에 쓰는 "[정류소(번호) 출발]" 같은 설명
     Record { record: Record, status: String },
-    /// 도착을 놓친 바퀴 (D093): 마지막으로 본 시각·정류소(순번). `kind`는 "도착 누락"
+    /// 도착을 놓친 바퀴 (DBR D093): 마지막으로 본 시각·정류소(순번). `kind`는 "도착 누락"
     Observed(Record),
     /// 운행이 끝나 첫차 `first` 5분 전까지 위치 조회를 멈춘다
     Suspended { route: String, first: String },
@@ -43,7 +43,7 @@ pub enum Event {
     LimitWarning,
     /// 날짜가 바뀌어 호출 현황을 넘기고 조회 정지를 풀었다
     NewDay,
-    /// 판정할 노선 하나를 준비했다 (원본 【6-19-1】 노선 정보 로그, 지도 정류소)
+    /// 판정할 노선 하나를 준비했다 (원본 【6-21】·【6-22】 노선 정보 로그, 지도 정류소)
     RouteLoaded(Box<Route>),
     /// 버스가 있어 지도를 갱신한다 (원본 `sig_sect_speeds`·`sig_update_map`).
     /// `speeds`: 정류소 순번 → 구간 속도 km/h (값이 비면 -1), `buses`: 위치 조회(POS1) 항목 그대로
@@ -60,7 +60,7 @@ pub enum Event {
     Skipped { route: String },
 }
 
-/// 정류소 하나 (원본 【6-19-1】 `stations` 항목).
+/// 정류소 하나 (원본 【6-21】 `stops` 항목).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stop {
     /// 순번 (`seq`, 숫자가 아니면 목록 위치)
@@ -118,16 +118,16 @@ impl Route {
 #[derive(Debug)]
 pub struct Judge {
     route_list: Vec<(String, String)>,
-    /// 노선 ID → 검색 응답의 노선 종류 코드 (`routeType`, 노선 목록 묶음 D085)
+    /// 노선 ID → 검색 응답의 노선 종류 코드 (`routeType`, 노선 목록 묶음 DBR D085)
     route_types: HashMap<String, String>,
     routes: Vec<Route>,
     /// (노선 ID, 차량번호) → 마지막 도착 기록 시각 (30분 중복 방지)
     last_logs: HashMap<(String, String), NaiveDateTime>,
-    /// (노선 ID, 차량번호) → 바퀴 상태 (D094)
+    /// (노선 ID, 차량번호) → 바퀴 상태 (DBR D094)
     trips: HashMap<(String, String), Trip>,
-    /// 위치를 한 번이라도 받은 노선 ID (그때 본 버스는 1번째만 출발, D094)
+    /// 위치를 한 번이라도 받은 노선 ID (그때 본 버스는 1번째만 출발, DBR D094)
     watched: HashSet<String>,
-    /// 노선 ID → 한 바퀴 예상 초: 가장 최근 1번째 정류소 버스의 `lastStTm` (D094 ③)
+    /// 노선 ID → 한 바퀴 예상 초: 가장 최근 1번째 정류소 버스의 `lastStTm` (DBR D094 ③)
     full: HashMap<String, i64>,
     /// 노선 ID → 위치 조회를 다시 할 시각
     suspend_until: HashMap<String, NaiveDateTime>,
@@ -186,7 +186,7 @@ impl Judge {
         std::mem::take(&mut self.events)
     }
 
-    /// 노선 목록에서 체크한 노선 하나를 준비해 노선 목록 순서 자리에 넣는다 (원본 【6-20-3】, 【6-20-1】).
+    /// 노선 목록에서 체크한 노선 하나를 준비해 노선 목록 순서 자리에 넣는다 (DBR 원본 【6-20-3】·【6-20-1】, busr 원본은 노선 하나를 바꿔 끼움).
     pub fn add_route(&mut self, api: &mut Client, id: &str, name: &str) -> Vec<Event> {
         let route = self.load_route(api, name, id);
         // 목록에 없는 노선은 맨 뒤 (원본 `len(order)`)
@@ -203,12 +203,12 @@ impl Judge {
         std::mem::take(&mut self.events)
     }
 
-    /// 체크를 푼 노선을 뺀다 (원본 【6-20-3】).
+    /// 체크를 푼 노선을 뺀다 (DBR 원본 【6-20-3】).
     pub fn remove_route(&mut self, id: &str) {
         self.routes.retain(|r| r.id != id);
     }
 
-    /// 노선 하나의 정류소·첫차·막차 (원본 【6-19-1】). 호출이 실패해도 기본값으로 계속한다.
+    /// 노선 하나의 정류소·첫차·막차 (원본 【6-21】). 호출이 실패해도 기본값으로 계속한다.
     fn load_route(&mut self, api: &mut Client, name: &str, id: &str) -> Route {
         let items = match self.fetch(api, Endpoint::Slst, &[("busRouteId", id)]) {
             Reply::Items(items) => items,
@@ -289,8 +289,8 @@ impl Judge {
     }
 
     /// 기록 중지·프로그램 종료: 열린 바퀴는 도착 누락으로 남기고 바퀴 상태를 비운다.
-    /// 그 위치는 도착이 아니라 끈 때의 위치이므로 정류소 칸에 [`STOPPED_MARK`]를 붙인다 (D095).
-    /// 다시 시작하면 노선 위치를 처음 받는 것과 같다 (D093, D094).
+    /// 그 위치는 도착이 아니라 끈 때의 위치이므로 정류소 칸에 [`STOPPED_MARK`]를 붙인다 (DBR D095).
+    /// 다시 시작하면 노선 위치를 처음 받는 것과 같다 (DBR D093, DBR D094).
     pub fn finish(&mut self) -> Vec<Event> {
         let mut closed = Vec::new();
         close_trips(&mut self.trips, &mut closed, |_, _| true);
@@ -306,7 +306,7 @@ impl Judge {
         events
     }
 
-    /// 갱신 한 번 (원본 【6-34】). `now`: 이 갱신의 시각.
+    /// 갱신 한 번 (원본 【6-38】). `now`: 이 갱신의 시각.
     pub fn step(&mut self, api: &mut Client, now: NaiveDateTime) -> Vec<Event> {
         if now.date() != self.last_date {
             self.last_date = now.date();
@@ -315,14 +315,14 @@ impl Judge {
             self.events.push(Event::NewDay);
         }
         // 영업일이 바뀌었거나 6시간 못 본 열린 바퀴는 도착 누락으로 닫고, 6시간 못 본 버스는 잊는다
-        // (D093, D030: 원본 운행 중 목록과 같은 시간)
+        // (DBR D093, DBR D030: 원본 운행 중 목록과 같은 시간)
         let day_start = business_day_of(now).and_time(DAY_START);
         let stale = |t: &Trip| now - t.seen >= TimeDelta::hours(6);
         close_trips(&mut self.trips, &mut self.events, |_, t| {
             t.seen < day_start || stale(t)
         });
         self.trips.retain(|_, t| !stale(t));
-        // D030: 30분 지난 중복 방지 기록은 원본에서도 없는 것과 같다
+        // DBR D030: 30분 지난 중복 방지 기록은 원본에서도 없는 것과 같다
         self.last_logs
             .retain(|_, t| now - *t < TimeDelta::minutes(30));
         let routes = std::mem::take(&mut self.routes);
@@ -399,7 +399,7 @@ impl Judge {
             if self.last_logs.contains_key(&key) {
                 continue;
             }
-            // 열린 바퀴만 도착. 도착하면 바퀴를 닫고 종점에 둔다 (다음 바퀴는 순번이 뒤로 가면, D094)
+            // 열린 바퀴만 도착. 도착하면 바퀴를 닫고 종점에 둔다 (다음 바퀴는 순번이 뒤로 가면, DBR D094)
             let Some(trip) = self.trips.get_mut(&key).filter(|t| !t.arrived) else {
                 continue;
             };
@@ -414,7 +414,7 @@ impl Judge {
         }
     }
 
-    /// 출발 판정 (원본 【6-34】 POS1 버스 있음, D094): 새 바퀴의 버스를 처음 본 정류소에서 운행시작.
+    /// 출발 판정 (원본 【6-38】 POS1 버스 있음, DBR D094): 새 바퀴의 버스를 처음 본 정류소에서 운행시작.
     /// `first_look`: 이 노선 위치를 처음 받음. 그때 2번째 이후에 있는 버스는 이미 출발했으므로 출발을 남기지 않고 바퀴만 연다.
     fn departures(&mut self, route: &Route, buses: &[Item], now: NaiveDateTime, first_look: bool) {
         for bus in buses {
@@ -440,7 +440,7 @@ impl Judge {
             let arrived = !new_trip && prev.is_some_and(|t| t.arrived);
             let stop = &route.stations[at];
             let ars = if stop.ars.is_empty() { "?" } else { &stop.ars };
-            // 1번째가 아니면 순번을 붙인다 (D093④·D094)
+            // 1번째가 아니면 순번을 붙인다 (DBR D093④·D094)
             let place = if at == 0 {
                 format!("{} ({ars})", stop.name)
             } else {
@@ -460,7 +460,7 @@ impl Judge {
                 arrived,
                 last,
             };
-            // 도착 없이 새 바퀴가 되면 지난 바퀴는 도착 누락 (D093, D094 ②·③)
+            // 도착 없이 새 바퀴가 되면 지난 바퀴는 도착 누락 (DBR D093, DBR D094 ②·③)
             if let Some(old) = self.trips.insert(key, trip)
                 && new_trip
                 && !old.arrived
@@ -484,7 +484,7 @@ impl Judge {
         if in_service(route, now) {
             return;
         }
-        // 노선 운행이 끝났다: 열린 바퀴는 도착 누락 (D093)
+        // 노선 운행이 끝났다: 열린 바퀴는 도착 누락 (DBR D093)
         close_trips(&mut self.trips, &mut self.events, |k, _| k.0 == route.id);
         let first = match &route.first_bus {
             Some(f) if !f.is_empty() => Some(f.clone()),
@@ -517,7 +517,7 @@ impl Judge {
         }
     }
 
-    /// 첫차 시각 조회 (원본 【6-23】).
+    /// 첫차 시각 조회 (원본 【6-24】).
     fn first_bus_time(&mut self, api: &mut Client, rid: &str) -> Option<String> {
         if rid.is_empty() {
             return None;
@@ -530,7 +530,7 @@ impl Judge {
         }
     }
 
-    /// 운행 기록 (원본 【6-35】).
+    /// 운행 기록 (원본 【6-39】).
     fn record(
         &mut self,
         arrival: bool,
@@ -565,7 +565,7 @@ impl Judge {
 }
 
 /// 원본 `findtext(tag) or ""`.
-/// 버스 한 대의 바퀴 상태 (D094).
+/// 버스 한 대의 바퀴 상태 (DBR D094).
 #[derive(Debug)]
 struct Trip {
     /// 마지막으로 본 정류소의 목록 위치 (0부터)
@@ -576,14 +576,14 @@ struct Trip {
     eta: i64,
     /// 이 바퀴의 도착을 기록함(또는 도착 누락으로 닫음)
     arrived: bool,
-    /// 마지막으로 본 곳. 도착을 놓치면 이것을 도착 누락으로 남긴다 (D093)
+    /// 마지막으로 본 곳. 도착을 놓치면 이것을 도착 누락으로 남긴다 (DBR D093)
     last: Record,
 }
 
 /// 영업일이 바뀌는 시각 (`day::business_day_of`)
 const DAY_START: NaiveTime = NaiveTime::from_hms_opt(3, 0, 0).expect("03:00");
 
-/// `pick`이 고른 열린 바퀴를 도착 누락으로 닫는다 (D093). 시각·차량 순으로 알린다.
+/// `pick`이 고른 열린 바퀴를 도착 누락으로 닫는다 (DBR D093). 시각·차량 순으로 알린다.
 fn close_trips(
     trips: &mut HashMap<(String, String), Trip>,
     events: &mut Vec<Event>,
@@ -601,7 +601,7 @@ fn close_trips(
     events.extend(closed.into_iter().map(Event::Observed));
 }
 
-/// 기록 중지·종료로 남긴 도착 누락의 정류소 칸 끝 표시 (D095)
+/// 기록 중지·종료로 남긴 도착 누락의 정류소 칸 끝 표시 (DBR D095)
 pub const STOPPED_MARK: &str = " · 기록 중지";
 /// 노선 위치를 처음 받을 때 출발로 남기는 정류소 수 (1번째만)
 const FIRST_LOOK_STOPS: usize = 1;
@@ -611,7 +611,7 @@ const BACK: usize = 3;
 const LATE: TimeDelta = TimeDelta::minutes(30);
 
 impl Trip {
-    /// `at`에서 다시 본 버스가 새 바퀴인가 (D094). `full`: 노선 한 바퀴 예상 초.
+    /// `at`에서 다시 본 버스가 새 바퀴인가 (DBR D094). `full`: 노선 한 바퀴 예상 초.
     /// ② 순번이 `BACK`개 이상 뒤로 갔고 남은 예상 시간의 절반 이상 안 보였다 (종점에 다녀올 시간; 짧으면 GPS 튐·우회).
     /// ③ 한 바퀴 시간보다 오래 안 보였다: 다음 바퀴로 순번이 큰 정류소에 나타나려면 종점을 거쳐 한 바퀴 이상 걸린다.
     /// 우회로 정류소를 건너뛰고 늦게 나타나도 이보다 짧다. 한 바퀴 시간을 모르면 남은 예상 시간+`LATE`.
@@ -632,7 +632,7 @@ fn first_text(items: &[Item], tag: &str) -> Option<String> {
     items.iter().find_map(|it| it.get(tag)).cloned()
 }
 
-/// 정류소 순번 → 구간 속도 (원본 【6-34】): 순번이 정수가 아니거나 속도가 실수가 아니면 뺀다, 속도가 비면 -1.
+/// 정류소 순번 → 구간 속도 (원본 【6-38】): 순번이 정수가 아니거나 속도가 실수가 아니면 뺀다, 속도가 비면 -1.
 /// 원본 `int`·`float`와 달리 `1_0` 같은 밑줄 숫자는 뺀다(API가 쓰지 않음).
 fn sect_speeds(items: &[Item]) -> HashMap<i64, f64> {
     let mut speeds = HashMap::new();

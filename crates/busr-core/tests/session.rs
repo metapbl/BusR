@@ -12,10 +12,11 @@ use busr_core::api::{Client, TIMEOUT};
 use busr_core::judge::Event;
 use busr_core::session::{Command, Session, Settings, Update};
 use busr_core::xlsx::read_done;
+use calamine::{Reader, Xlsx, open_workbook};
 use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
 
 /// 경로 끝(예: `getBusPosByRtid`)마다 정해 둔 응답을 주는 서버. 없는 경로는 "결과 없음", `FAIL`이면 HTTP 500.
-/// 노선 검색은 `getBusRouteList?{검색어}`로 따로 정한다. 받은 요청 경로를 남긴다.
+/// 노선 검색은 `getBusRouteList?{검색어}`, 노선마다 다른 응답은 `{경로 끝}?{노선 ID}`로 따로 정한다. 받은 요청 경로를 남긴다.
 #[derive(Clone, Default)]
 struct Server {
     base: String,
@@ -53,7 +54,10 @@ impl Server {
                 s.seen.lock().expect("시험 서버").push(name.clone());
                 let search = query
                     .split('&')
-                    .find_map(|kv| kv.strip_prefix("strSrch="))
+                    .find_map(|kv| {
+                        kv.strip_prefix("strSrch=")
+                            .or_else(|| kv.strip_prefix("busRouteId="))
+                    })
                     .map(|q| format!("{name}?{q}"));
                 let answers = s.answers.lock().expect("시험 서버");
                 let body = search
@@ -172,7 +176,7 @@ struct Rig {
 
 impl Rig {
     fn new(server: &Server, name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("dbr_session_{name}_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("busr_session_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("임시 폴더");
         let clock = Arc::new(Mutex::new(at(10, 0)));
@@ -330,7 +334,7 @@ fn stop_saves_records_that_failed_to_save() {
     );
     std::fs::remove_dir(&live).expect("막기");
     rig.session.command(Command::Stop);
-    // 열린 바퀴(서울1)는 중지 때 도착 누락으로 남는다 (D093)
+    // 열린 바퀴(서울1)는 중지 때 도착 누락으로 남는다 (DBR D093)
     assert!(matches!(
         rig.take()[..],
         [Update::Stopped, Update::Judge(Event::Observed(_))]
@@ -340,7 +344,7 @@ fn stop_saves_records_that_failed_to_save() {
 
 #[test]
 fn refresh_tells_when_it_ran_and_when_next() {
-    // 화면 상태 줄(D083)이 마지막 갱신·다음 갱신 시각을 보이게 갱신마다 알린다
+    // 화면 상태 줄(DBR D083)이 마지막 갱신·다음 갱신 시각을 보이게 갱신마다 알린다
     let server = Server::start();
     one_route(&server, false);
     let mut rig = Rig::new(&server, "refreshed");
@@ -409,6 +413,68 @@ fn routes_load_from_saved_ids_in_saved_order() {
 }
 
 #[test]
+fn three_routes_record_into_one_file_with_a_tab_each() {
+    let server = Server::start();
+    one_route(&server, true);
+    // 노선마다 종류가 다르다: 파일 이름 태그는 첫 노선(고른 순서)의 종류·번호 + `_외2` (D012)
+    for (id, rtype) in [("R650", "3"), ("R9401", "6"), ("R6630", "4")] {
+        server.answer(
+            &format!("getRouteInfo?{id}"),
+            ok(&[vec![
+                ("firstBusTm", "20261209043000"),
+                ("lastBusTm", "20261209230000"),
+                ("routeType", rtype),
+            ]]),
+        );
+    }
+    let mut rig = Rig::new(&server, "three_routes");
+    let routes = [("R650", "650"), ("R9401", "9401"), ("R6630", "6630")];
+    let routes: Vec<(String, String)> = routes
+        .iter()
+        .map(|(i, n)| ((*i).to_owned(), (*n).to_owned()))
+        .collect();
+    rig.session.command(Command::LoadRoutes(routes));
+    rig.session.command(Command::Start);
+    let live = rig
+        .take()
+        .into_iter()
+        .find_map(started_path)
+        .expect("기록 시작");
+    assert_eq!(
+        live.file_name().and_then(|n| n.to_str()),
+        Some("운행기록_간선_650_외2_20261209_100000.xlsx")
+    );
+    rig.session.poll();
+    assert_eq!(rows(&live), 3, "세 노선의 출발이 한 파일에");
+    // 다음 날 03:00이 지나면 `_완료`로 바뀌고 노선마다 분석 탭이 생긴다
+    rig.set(at(10, 0) + TimeDelta::hours(17) + TimeDelta::minutes(1));
+    rig.session.poll();
+    let done = rig
+        .take()
+        .into_iter()
+        .find_map(|u| {
+            if let Update::Completed { done, .. } = u {
+                Some(done)
+            } else {
+                None
+            }
+        })
+        .expect("완료 전환");
+    assert_eq!(
+        done.file_name().and_then(|n| n.to_str()),
+        Some("운행기록_간선_650_외2_20261209_완료.xlsx")
+    );
+    let tabs: Xlsx<_> = open_workbook(&done).expect("완료 파일");
+    let tabs = tabs.sheet_names();
+    assert!(
+        ["650", "9401", "6630"]
+            .iter()
+            .all(|t| tabs.iter().any(|n| n == t)),
+        "{tabs:?}"
+    );
+}
+
+#[test]
 fn start_needs_ready_routes() {
     let server = Server::start();
     one_route(&server, false);
@@ -426,7 +492,7 @@ fn start_needs_ready_routes() {
 fn runs_on_its_own_thread() {
     let server = Server::start();
     one_route(&server, true);
-    let dir = std::env::temp_dir().join(format!("dbr_session_thread_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("busr_session_thread_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("임시 폴더");
     let (tx, updates) = mpsc::channel();

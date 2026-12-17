@@ -1,4 +1,4 @@
-//! 실시간 저장·완료 전환이 파이썬판 v1.24(`fixtures/live/`, `tools/make_live_golden.py`로 생성)과 같은지(완료 파일은 한 파일, D092), 잠금·덮어쓰기 처리.
+//! 실시간 저장·완료 전환이 파이썬판 v1.24(`fixtures/live/`, `tools/make_live_golden.py`로 생성)과 같은지(완료 파일은 한 파일, DBR D092), 잠금·덮어쓰기 처리.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -162,7 +162,7 @@ fn record_rollover_matches_python() {
         rec.live_path(),
         dir.join("운행기록_간선_650_20261209_100005.xlsx")
     );
-    // 원자료 탭은 파이썬판 완료 파일의 날짜 시트와 같고 이름만 다르다, 뒤에 노선 분석 탭 (D092)
+    // 원자료 탭은 파이썬판 완료 파일의 날짜 시트와 같고 이름만 다르다, 뒤에 노선 분석 탭 (DBR D092)
     let mut got = sheets(&done);
     let tabs: Vec<&str> = got.iter().map(|s| s.0.as_str()).collect();
     assert_eq!(
@@ -247,6 +247,34 @@ fn record_rollover_leaves_other_windows_live_file() {
 }
 
 #[test]
+fn record_first_save_failure_leaves_no_empty_file() {
+    // 기록 시작 때 첫 저장이 실패하면 차지한 빈 실시간 파일을 남기지 않고, 다음 저장은 다시 차지한다
+    let dir = temp_dir("record-first-fail");
+    let start = at("2026-12-09 10:00:00");
+    let mut rec = Recorder::new(&dir, "간선_650", start, None);
+    let tmp = dir.join("~저장중_운행기록_간선_650_20261209_100000.xlsx");
+    fs::create_dir(&tmp).unwrap();
+    let files = |dir: &Path| -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    assert!(rec.save(start).is_err());
+    assert_eq!(
+        files(&dir),
+        ["~저장중_운행기록_간선_650_20261209_100000.xlsx"]
+    );
+    fs::remove_dir(&tmp).unwrap();
+    rec.push(record(RECORDS[0]));
+    rec.save(start).unwrap();
+    assert_eq!(files(&dir), ["운행기록_간선_650_20261209_100000.xlsx"]);
+    assert_eq!(read_done(rec.live_path()).unwrap().0, [record(RECORDS[0])]);
+}
+
+#[test]
 fn record_rollover_never_overwrites_done() {
     let dir = temp_dir("record-exists");
     let old = dir.join("운행기록_간선_650_20261208_완료.xlsx");
@@ -286,7 +314,7 @@ fn record_rollover_without_live_file_keeps_past_days_only() {
 
 #[test]
 fn record_observed_sheet_follows_business_day() {
-    // 도착 누락은 맨 뒤 "누락 관찰" 시트, 영업일이 지나면 그날 기록과 함께 완료 파일로 (D093)
+    // 도착 누락은 맨 뒤 "누락 관찰" 시트, 영업일이 지나면 그날 기록과 함께 완료 파일로 (DBR D093)
     let dir = temp_dir("record-observed");
     let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 03:30:00"), None);
     for r in RECORDS {
@@ -352,7 +380,7 @@ fn record_source_sheet_option() {
 
 #[test]
 fn record_rollover_writes_one_day_file() {
-    // 03:00 넘긴 첫 저장: 출처·원자료·노선 분석 탭이 든 _완료 하나, 실시간 파일은 지운다 (D092)
+    // 03:00 넘긴 첫 저장: 출처·원자료·노선 분석 탭이 든 _완료 하나, 실시간 파일은 지운다 (DBR D092)
     let dir = temp_dir("record-day-file");
     let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 02:00:00"), Some(source()));
     for r in &RECORDS[..3] {

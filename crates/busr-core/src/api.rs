@@ -1,8 +1,8 @@
-//! 서울시 버스 API 호출 (원본 【2-5】 URL, 【6-22】 `fetch_api`).
+//! 서울시 버스 API 호출 (원본 【2-4】 URL, 【6-23】 `fetch_api`).
 //!
 //! 메인 → 보조 키 순서로 부르고, 한도 초과·미등록 키·HTTP 오류·깨진 응답·네트워크 오류는 다음 키로 넘어간다.
-//! 인증키는 이 모듈 밖으로 나가지 않는다: 결과와 오류에 URL·키·라이브러리 오류 문구를 싣지 않는다 (D014).
-//! 서버가 https(443)를 열어 두지 않아 http로 부른다 (D033, 2026-12-09 확인).
+//! 인증키는 이 모듈 밖으로 나가지 않는다: 결과와 오류에 URL·키·라이브러리 오류 문구를 싣지 않는다 (DBR D014).
+//! 서버가 https(443)를 열어 두지 않아 http로 부른다 (DBR D033, 2026-12-09 확인).
 
 use std::collections::HashMap;
 use std::thread;
@@ -11,7 +11,7 @@ use std::time::Duration;
 use quick_xml::events::Event;
 use ureq::Agent;
 
-/// 원본 【2-5】의 http 주소 앞부분.
+/// 원본 【2-4】의 http 주소 앞부분.
 pub const BASE_URL: &str = "http://ws.bus.go.kr/api/rest";
 /// 원본 `requests.get(..., timeout=10)`.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
@@ -73,7 +73,7 @@ pub enum Reply {
     Failed { warn_limit: bool },
 }
 
-/// 인증키 확인 결과 (원본 【6-18】 `_test_key`).
+/// 인증키 확인 결과 (원본 【6-19】 `_test_key`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyCheck {
     /// headerCd 0·3·4
@@ -84,11 +84,11 @@ pub enum KeyCheck {
     Rejected,
     /// 그 밖의 headerCd (원본 "오류코드: {code}")
     Code(String),
-    /// 응답을 못 받았거나 XML이 아님. 원본은 예외 문구를 보이지만 키가 든 URL이 섞여 내용은 버린다 (D014)
+    /// 응답을 못 받았거나 XML이 아님. 원본은 예외 문구를 보이지만 키가 든 URL이 섞여 내용은 버린다 (DBR D014)
     Error,
 }
 
-/// 미등록 키로 보는 응답 문구 (원본 【6-18】, 대문자로 비교).
+/// 미등록 키로 보는 응답 문구 (원본 【6-19】 `_test_key`, 대문자로 비교).
 const REJECT_PATTERNS: [&str; 3] = ["NOT REGISTERED", "UNREGISTERED", "SERVICE KEY IS NOT"];
 
 /// 한도 초과로 보는 응답 문구 (대문자로 비교).
@@ -140,19 +140,19 @@ impl Client {
         self.keys = [main_key.to_owned(), back_key.to_owned()];
     }
 
-    /// 날짜가 바뀌면 부른다: 오늘 현황을 어제로 옮기고, 한도 경고를 다시 띄울 수 있게 한다 (원본 【6-34】 ①).
+    /// 날짜가 바뀌면 부른다: 오늘 현황을 어제로 옮기고, 한도 경고를 다시 띄울 수 있게 한다 (원본 【6-38】 ①).
     pub fn new_day(&mut self) {
         self.stats_yesterday = std::mem::take(&mut self.stats_today);
         self.limit_warned = false;
     }
 
-    /// API를 부른다 (원본 【6-22】). `params`에 인증키는 넣지 않는다.
+    /// API를 부른다 (원본 【6-23】). `params`에 인증키는 넣지 않는다.
     pub fn fetch(&mut self, endpoint: Endpoint, params: &[(&str, &str)]) -> Reply {
         let outcome = self.call(endpoint, params);
         self.settle(endpoint, outcome)
     }
 
-    /// 같은 API를 인자만 바꿔 동시에 부른다 (시작 때 노선 검색 10회, D025). 결과·호출 현황·한도 경고는
+    /// 같은 API를 인자만 바꿔 동시에 부른다 (시작 때 노선 검색 10회, DBR D025). 결과·호출 현황·한도 경고는
     /// `queries` 순서로 [`fetch`](Self::fetch)를 차례로 부른 것과 같다.
     pub fn fetch_all(&mut self, endpoint: Endpoint, queries: &[Vec<(&str, &str)>]) -> Vec<Reply> {
         let outcomes: Vec<Outcome> = thread::scope(|s| {
@@ -230,7 +230,7 @@ impl Client {
         o
     }
 
-    /// 인증키 하나를 노선 검색("143")으로 확인한다 (원본 【6-18】 `_test_key`). 들고 있는 키는 쓰지 않는다.
+    /// 인증키 하나를 노선 검색("143")으로 확인한다 (원본 【6-19】 `_test_key`). 들고 있는 키는 쓰지 않는다.
     /// 원본처럼 키를 풀지 않고 그대로 보낸다(`fetch`만 `%XX`를 푼다). 시간 제한은 원본 8초 대신 이 호출기의 값.
     pub fn check_key(&mut self, key: &str) -> KeyCheck {
         let url = format!("{}{}", self.base, Endpoint::Srch.path());
@@ -651,7 +651,7 @@ mod tests {
         );
     }
 
-    /// 노선 검색 창(원본 【6-50】 `_search_run`): 번호 글자로 SRCH를 불러 노선 ID·이름·종류를 읽는다
+    /// 노선 검색 창(원본 【6-20】 `_search_run`): 번호 글자로 SRCH를 불러 노선 ID·이름·종류를 읽는다
     #[test]
     fn api_route_search_by_number() {
         let (base, seen) = serve(vec![ok(

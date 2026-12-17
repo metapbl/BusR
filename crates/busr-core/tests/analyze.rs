@@ -82,7 +82,7 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// 칸 서식 비교용 요약. v2.4 머리글은 이름·크기·색 없는 굵은 글꼴(엑셀 기본 글꼴: 검정)이고 `rust_xlsxwriter`는 Calibri 11·테마 검정을 적는다.
+/// 칸 서식 비교용 요약. 서울 v1.0 머리글은 이름·크기·색 없는 굵은 글꼴(엑셀 기본 글꼴: 검정)이고 `rust_xlsxwriter`는 Calibri 11·테마 검정을 적는다.
 /// 그래서 글꼴 이름·크기는 빼고, 색이 없으면 검정(0)으로 본다.
 fn style_key(s: Option<&Style>) -> String {
     let default = Style::default();

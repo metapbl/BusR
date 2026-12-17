@@ -46,7 +46,7 @@ impl Record {
     }
 }
 
-/// 도착 누락 관찰 시트 이름 (D093). 머리글은 데이터 시트와 같고 구분 칸이 "도착 누락".
+/// 도착 누락 관찰 시트 이름 (DBR D093). 머리글은 데이터 시트와 같고 구분 칸이 "도착 누락".
 pub const OBSERVED_SHEET: &str = "누락 관찰";
 
 /// "출처 및 수집방법" 시트 이름 (원본 `_SRC_SHEET_NAME`).
@@ -411,7 +411,7 @@ fn write_route_sheets(
 
 /// 실시간·완료 기록 파일을 쓴다 (원본 【6-43】 `_core_excel_save`의 쓰기, 【6-45】 `_axs`).
 /// `sheets`: (시트 이름, 기록들) 순서대로. 기록이 없는 시트는 머리글만 쓰고 꾸미지 않는다(원본 빈 표).
-/// `observed`가 있으면 그 뒤에 [`OBSERVED_SHEET`] (D093), `analysis`가 있으면 맨 뒤에 노선별 분석 탭 (`_완료`, D092).
+/// `observed`가 있으면 그 뒤에 [`OBSERVED_SHEET`] (DBR D093), `analysis`가 있으면 맨 뒤에 노선별 분석 탭 (`_완료`, DBR D092).
 ///
 /// # Errors
 /// 시트 이름·쓰기 오류.

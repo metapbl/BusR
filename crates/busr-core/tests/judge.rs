@@ -71,7 +71,7 @@ impl Server {
                 };
                 let call = {
                     let mut queue = q.lock().expect("시험 서버");
-                    // 노선 검색은 동시에 부르므로(D025) 맨 앞에 이어진 노선 검색끼리는 순서를 보지 않는다
+                    // 노선 검색은 동시에 부르므로(DBR D025) 맨 앞에 이어진 노선 검색끼리는 순서를 보지 않는다
                     let at = queue
                         .iter()
                         .take_while(|c| c.path == SRCH && path == SRCH)
@@ -234,7 +234,7 @@ fn replay_matches_python() {
     let expected: Vec<[String; 5]> =
         serde_json::from_reader(File::open(fixture(&format!("{CAPTURE}.expected.json"))).unwrap())
             .unwrap();
-    // D094: 켰을 때 2번째 이후에 있던 버스는 출발이 없다. 파이썬판의 그 행(켤 때 9401 주공4단지의 1대)을 빼고,
+    // DBR D094: 켰을 때 2번째 이후에 있던 버스는 출발이 없다. 파이썬판의 그 행(켤 때 9401 주공4단지의 1대)을 빼고,
     // 순번 글자를 지우면 같다
     let mut cars = std::collections::HashSet::new();
     let (expected, dropped): (Vec<[String; 5]>, Vec<[String; 5]>) =
@@ -482,7 +482,7 @@ fn route_details_for_log_and_map() {
     let [Event::RouteLoaded(route)] = events.as_slice() else {
         panic!("{events:?}");
     };
-    // 노선 목록 묶음(D085)은 노선 정보의 종류
+    // 노선 목록 묶음(DBR D085)은 노선 정보의 종류
     assert_eq!(judge.route_types().get("R1").map(String::as_str), Some("4"));
     assert_eq!(
         (
@@ -556,7 +556,7 @@ fn map_data_from_positions_and_speeds() {
             &[("busRouteId", "R1")],
             ok(&[bus.to_vec()]),
         ),
-        // 구간 속도: 비면 -1, 순번이 없으면 0, 순번·속도가 숫자가 아니면 뺀다 (원본 【6-34】)
+        // 구간 속도: 비면 -1, 순번이 없으면 0, 순번·속도가 숫자가 아니면 뺀다 (원본 【6-38】)
         call(
             "/busRouteInfo/getStaionByRoute",
             &[("busRouteId", "R1")],
@@ -628,7 +628,7 @@ fn departure_arrival_and_missing_data_time() {
     init(&server, &mut client, &mut judge, &[("R1", "가")]);
     look_once(&server, &mut client, &mut judge);
     server.expect(vec![
-        // 서울1: 2번째 정류소, dataTm 없음 → 지금 시각 / 서울3: 처음 본 5번째 정류소에서 출발 (D094)
+        // 서울1: 2번째 정류소, dataTm 없음 → 지금 시각 / 서울3: 처음 본 5번째 정류소에서 출발 (DBR D094)
         pos1(
             "R1",
             &[("서울1", "ST2", ""), ("서울3", "ST5", "20261209135900")],
@@ -776,7 +776,7 @@ fn pos1_eta(rid: &str, list: &[(&str, &str, i64)]) -> Call {
     )
 }
 
-/// 첫 갱신: 노선 위치를 처음 받는다 (그때 본 버스는 1번째만 출발, D094).
+/// 첫 갱신: 노선 위치를 처음 받는다 (그때 본 버스는 1번째만 출발, DBR D094).
 /// 서울0이 1번째에 있어 한 바퀴 시간은 120분.
 fn look_once(server: &Server, client: &mut Client, judge: &mut Judge) {
     server.expect(vec![
@@ -859,7 +859,7 @@ fn departure_once_per_trip_from_first_seen_stop() {
 #[test]
 fn bus_already_running_at_first_look_has_no_departure() {
     // 처음 받은 위치: 6번째의 서울1은 출발 없이 바퀴만 열려 도착은 남는다.
-    // 다음 갱신에 새로 나타난 서울2는 6번째여도 출발 (D094). 2~5번째도 6번째와 같다 (첫 시험의 서울3)
+    // 다음 갱신에 새로 나타난 서울2는 6번째여도 출발 (DBR D094). 2~5번째도 6번째와 같다 (첫 시험의 서울3)
     let server = Server::start();
     let mut client = server.client();
     let mut judge = Judge::new(at(14, 0));
@@ -934,7 +934,7 @@ fn open_trip_is_observed_when_recording_stops() {
     let mut judge = Judge::new(at(14, 0));
     init(&server, &mut client, &mut judge, &[("R1", "가")]);
     look_once(&server, &mut client, &mut judge);
-    // 도착이 아니라 끈 때의 위치라는 표시 (D095)
+    // 도착이 아니라 끈 때의 위치라는 표시 (DBR D095)
     assert_eq!(
         rows(&judge.finish()),
         [row("13:50", "도착 누락", "A (01001) · 기록 중지")]
@@ -980,7 +980,7 @@ fn bus_waiting_at_first_stop_departs_once() {
 
 #[test]
 fn missed_arrival_new_trip_when_stop_goes_back_3() {
-    // 5번째(남은 10분) 뒤 도착을 놓치고 20분 뒤 2번째 → 새 바퀴 (D094 ②)
+    // 5번째(남은 10분) 뒤 도착을 놓치고 20분 뒤 2번째 → 새 바퀴 (DBR D094 ②)
     let got = trip_records(&[((14, 0), "ST5", 10), ((14, 20), "ST2", 60)]);
     assert_eq!(
         got,
@@ -994,7 +994,7 @@ fn missed_arrival_new_trip_when_stop_goes_back_3() {
 
 #[test]
 fn missed_arrival_new_trip_after_one_trip_time() {
-    // 2번째에서 사라졌다가 4번째로: 한 바퀴(120분) 안이면 같은 바퀴, 넘으면 새 바퀴 (D094 ③)
+    // 2번째에서 사라졌다가 4번째로: 한 바퀴(120분) 안이면 같은 바퀴, 넘으면 새 바퀴 (DBR D094 ③)
     let same = trip_records(&[((14, 0), "ST2", 10), ((16, 0), "ST4", 10)]);
     assert_eq!(same, [row("14:00", "운행시작", "B (01002) · 2번째")]);
     let new = trip_records(&[((14, 0), "ST2", 10), ((16, 1), "ST4", 10)]);
@@ -1027,7 +1027,7 @@ fn detour_skipping_stops_stays_one_trip() {
 
 #[test]
 fn detour_back_to_earlier_stop_soon_stays_one_trip() {
-    // 5번째(남은 60분)에서 10분 뒤 2번째로: 종점에 다녀올 시간(남은 시간의 절반)이 안 돼 같은 바퀴 (D094 ②)
+    // 5번째(남은 60분)에서 10분 뒤 2번째로: 종점에 다녀올 시간(남은 시간의 절반)이 안 돼 같은 바퀴 (DBR D094 ②)
     let got = trip_records(&[((14, 0), "ST5", 60), ((14, 10), "ST2", 60)]);
     assert_eq!(got, [row("14:00", "운행시작", "E (01005) · 5번째")]);
 }

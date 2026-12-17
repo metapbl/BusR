@@ -51,7 +51,7 @@ pub struct Done {
     pub analysis: Result<(), AnalyzeError>,
 }
 
-/// 기록과 실시간 파일. 기록은 저장에 실패해도 메모리에 남아 다음 저장 때 함께 쓴다 (D047).
+/// 기록과 실시간 파일. 기록은 저장에 실패해도 메모리에 남아 다음 저장 때 함께 쓴다 (DBR D047).
 #[derive(Debug)]
 pub struct Recorder {
     dir: PathBuf,
@@ -63,7 +63,7 @@ pub struct Recorder {
     live: PathBuf,
     claimed: bool,
     records: Vec<Record>,
-    /// 도착 누락 관찰 (D093), 기록과 같은 영업일 규칙
+    /// 도착 누락 관찰 (DBR D093), 기록과 같은 영업일 규칙
     observed: Vec<Record>,
     /// 완료 파일로 넘긴 영업일
     completed: HashSet<NaiveDate>,
@@ -124,7 +124,7 @@ impl Recorder {
     /// 다 쓴 뒤 실시간 파일을 지운다. 이어서 [`save`](Self::save)를 불러 새 실시간 파일을 만든다.
     ///
     /// # Errors
-    /// 실시간 파일이 열려 있어 옮기지 못함, 쓰기·이름 바꾸기 실패. 아무것도 바꾸지 않으므로 다음 저장 때 다시 시도한다 (D047).
+    /// 실시간 파일이 열려 있어 옮기지 못함, 쓰기·이름 바꾸기 실패. 아무것도 바꾸지 않으므로 다음 저장 때 다시 시도한다 (DBR D047).
     pub fn rollover(&mut self, now: NaiveDateTime) -> io::Result<Option<Done>> {
         let today = business_day_of(now);
         let new: BTreeSet<NaiveDate> = self
@@ -137,7 +137,7 @@ impl Recorder {
         let Some(&last) = new.last() else {
             return Ok(None);
         };
-        // 메모리의 지난 영업일 것을 쓴다: 이번 갱신에서 닫힌 도착 누락(03:00 전 시각)은 아직 파일에 없을 수 있다 (D093)
+        // 메모리의 지난 영업일 것을 쓴다: 이번 갱신에서 닫힌 도착 누락(03:00 전 시각)은 아직 파일에 없을 수 있다 (DBR D093)
         let past = |r: &&Record| business_day(&r.time).is_some_and(|d| new.contains(&d));
         let records: Vec<&Record> = self.records.iter().filter(past).collect();
         let observed: Vec<&Record> = self.observed.iter().filter(past).collect();
@@ -188,20 +188,28 @@ impl Recorder {
         }))
     }
 
-    /// 기록을 영업일별 시트로 실시간 파일에 쓴다 (원본 【6-43】). 임시 이름에 쓴 뒤 바꾼다 (D014).
+    /// 기록을 영업일별 시트로 실시간 파일에 쓴다 (원본 【6-43】). 임시 이름에 쓴 뒤 바꾼다 (DBR D014).
     /// 기록이 없으면 오늘 영업일 이름의 빈 시트를 쓴다.
     ///
     /// # Errors
     /// 쓰기 실패, 또는 실시간 파일이 열려 있어 바꾸지 못함. 기록은 남아 다음 저장 때 함께 쓴다.
     pub fn save(&mut self, now: NaiveDateTime) -> Result<(), SaveError> {
-        if !self.claimed {
+        let fresh = !self.claimed;
+        if fresh {
             self.live = claim(&self.dir, &self.live_stem)
                 .map_err(|e| SaveError::Write(rust_xlsxwriter::XlsxError::IoError(e)))?;
             self.claimed = true;
         }
         let records: Vec<&Record> = self.records.iter().collect();
         let observed: Vec<&Record> = self.observed.iter().collect();
-        self.write(&records, &observed, None, "", now, &self.live)?;
+        if let Err(e) = self.write(&records, &observed, None, "", now, &self.live) {
+            if fresh {
+                // 방금 차지한 빈 파일을 남기지 않는다 (다음 저장 때 다시 차지)
+                let _ = fs::remove_file(&self.live);
+                self.claimed = false;
+            }
+            return Err(e);
+        }
         self.saved = self.count();
         Ok(())
     }
