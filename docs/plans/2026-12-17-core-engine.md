@@ -42,8 +42,9 @@ Status: active | Started: 2026-12-17 | Source: PRD F2, F3, F6(API 부분), F1(in
 - [x] 5. 파일 이름·ini — `day.rs`: `운행기록_{유형}_{번호}[_외n]_YYYYMMDD_HHMMSS`, `_완료(_n)`, 임시 이름(D012). `config.rs`: [routes](고른 노선 ID·순서, D014)·[favorites](v1.23 JSON 그대로 읽고 씀)·[options], [keys]는 안 건드림, route_rules 없음 (F1, F3) (after: 4)
   - 확인: `cargo test -p busr-core day config` — 노선 1개면 v1.23 이름과 같음, 3개면 `_외2`, 02:59→전날·03:00→그날, `_완료`가 있으면 `_완료_1` | v1.23이 쓴 ini(즐겨찾기 있음, 키 값은 가짜)를 읽고 다시 써도 [favorites]·[keys]가 그대로 (기준 파일은 `tools/make_config_golden.py`를 busr용으로)
   - 결과: 2026-12-17 통과 — `day.rs > file_tag`(첫 노선 `{유형}_{번호}`, 여럿이면 `_외n`, 없으면 "노선"), `live_name(tag, now)`·`done_path(dir, tag, day)`, 접두사 `운행기록_`. 노선 종류 이름은 `judge::type_label`로 옮기고 지도(`map.rs`)는 그것을 다시 씀. `Recorder::new(dir, tag, …)`, 세션이 기록 시작 때 `judge.routes()` 순서로 태그를 만든다. `config.rs`: `[route_rules]`·기본 6개 노선 규칙 삭제, [keys]·[favorites]는 모르는 섹션으로 그대로 남김(즐겨찾기 JSON 읽기는 계획 2 노선 검색 창과 함께, `serde_json`을 일반 의존성으로 올릴지 그때 묻기). 화면의 운행 횟수 설정은 ini 없이 실행 동안만(`App.rules`, 계획 2에서 메뉴와 함께 지움). `tools/make_config_golden.py`(v1.24 `_load_config`·`_save_config`·`_save_favorites`)로 기준 9개를 두 번 만들어 같음. `cargo test -p busr-core day config`: 갱신 주기가 파이썬과 같음(10개 경우), [routes]·theme, 파이썬이 쓴 줄([keys]·[favorites]·갱신 주기·모르는 섹션)이 Rust 저장 파일에도 그대로, 새 파일에 [keys]·route_rules 없음, 형식 오류 파일 안 덮어씀. `_외n` 계산·갱신 주기 저장을 일부러 틀리면 실패함을 확인. 기록 시험의 기대 파일 이름을 `운행기록_간선_650_…`으로. 전체 117개 통과·5개 무시, clippy·fmt 통과(fmt가 LF로 쓴 3개 CRLF로 되돌림)
-- [ ] 6. 분석 기준 파일 — 정할 것 4의 `_완료`를 fixtures로 복사하고 서울버스운행분석기 v1.0으로 결과를 만든다 — `tools/make_analysis_golden.py` (D004) (after: 4)
+- [x] 6. 분석 기준 파일 — 정할 것 4의 `_완료`를 fixtures로 복사하고 서울버스운행분석기 v1.0으로 결과를 만든다 — `tools/make_analysis_golden.py` (D004) (after: 4)
   - 확인: 스크립트를 두 번 돌려 결과의 셀 값·수식·서식이 같다 | 커밋 전 고른 날짜를 사용자에게 보임
+  - 결과: 2026-12-17 통과 — `tools/make_analysis_golden.py`(DBR 것을 서울 v1.0용으로, 오류 메시지 창 대신 멈춤). 고른 날: 650 2026-11-25(수, 236행·24대)·11-28(토, 179행·19대)·11-29(일, 176행·17대), 9401 2026-09-24(목, 276행·31대). 다중 노선 `운행기록_간선_650_외1_20261125_완료.xlsx`: 같은 날 두 노선 기록이 없어(650은 09-30부터, 9401은 09-27까지) 650 11-25 데이터 탭에 9401 09-24 행을 이어 붙임 → 탭 650·9401. 노선 탭 셀·조건부 서식은 노선별 결과와 같고 C·D 열 폭만 첫 파일 것(v1.0이 첫 데이터 탭 폭을 씀). 두 번 만들어 10개 파일 모두 같음. fixtures `*.xlsx`는 `.gitignore`의 `*운행기록_*.xlsx`로 커밋되지 않음(차량번호, DBR과 같음) — 이 PC에서만 시험 가능
 - [ ] 7. 분석 — `analyze.rs`·`xlsx.rs`: 서울 v1.0 규칙(F 운행/휴식·G 시간(분), `(n회)`, 차량별 굵은 테두리, 노선 탭 순서, B=18·G=13, H열·불법 판정·교대 없음). D006으로 들어오는 누락 행은 G `확인 불가`까지. `_완료` 한 파일(출처·전체데이터·누락 관찰·노선 탭) (F3, D004, D006) (after: 5, 6)
   - 확인: `cargo test -p busr-core analyze` — 기준 4일치·다중 노선 1개의 노선 탭이 v1.0 결과와 셀 값·수식·서식·열 폭·조건부 서식이 같다(누락 없는 날) | 누락 행 시험(관찰 있음·없음) | 정렬·테두리·열 폭을 일부러 틀리면 실패
 - [ ] 8. 판정 기준 데이터 — DBR `tools/capture_api.py`·`replay_python_judge.py`를 busr용으로(노선을 노선 ID 목록으로 받음, 원본 판정 메서드는 v1.24 것을 빌림, 키는 getpass·저장 안 함) (F2, 정할 것 3) (after: 1)
@@ -52,8 +53,9 @@ Status: active | Started: 2026-12-17 | Source: PRD F2, F3, F6(API 부분), F1(in
   - 확인: `cargo test -p busr-core judge` — 녹화 재생 결과가 파이썬 기대 기록과 같다(예외: 순번이 붙은 출발 행, 켤 때 2~4번째에 있던 버스의 출발, `· n번째` 글자, DBR D094) | DBR의 만든 응답 시험(중복·dataTm 없음·깨진 XML·POS 정지·누락 관찰)이 그대로 통과
 - [ ] 10. 실시간 저장·완료 전환 — `record.rs`: 다중 노선 파일 이름, 노선 여럿이 한 파일, 여러 프로세스가 같은 폴더에서 저장·전환해도 서로 덮어쓰지 않음 (F3, D005, D012) (after: 5, 7)
   - 확인: `cargo test -p busr-core record` — 실시간 파일이 v1.24가 같은 기록으로 만든 파일과 시트·열 폭·값이 같다(노선 1개, `tools/make_live_golden.py`) | 두 Recorder가 같은 폴더·같은 시각에 시작·전환해도 파일이 둘로 남음 | 엑셀 잠금 건너뜀·재시도, 기존 `_완료` 안 덮어씀
-- [ ] 11. API — `api.rs`: DBR 그대로, 노선 검색(SRCH)을 번호 문자열로 부르는 시험 추가(F1 검색 창용) (F6 API 부분) (after: 4)
+- [x] 11. API — `api.rs`: DBR 그대로, 노선 검색(SRCH)을 번호 문자열로 부르는 시험 추가(F1 검색 창용) (F6 API 부분) (after: 4)
   - 확인: `cargo test -p busr-core api` — 가짜 서버로 키 전환·한도 초과·결과에 키 없음, 검색 응답에서 노선 ID·이름·종류를 읽음
+  - 결과: 2026-12-17 통과 — `api.rs > api_route_search_by_number`: "마포 09"를 percent-encoding해 `strSrch`로 보내고 SRCH 응답 2건에서 `busRouteId`·`busRouteNm`·`routeType`을 읽음, 호출 현황 SRCH 1. 코드 변경 없음(DBR 그대로). 기존 키 전환·한도·키 없음 시험 그대로 통과. 전체 118개 통과·5개 무시, clippy·fmt 통과
 - [ ] 12. 수용 — 이 계획의 F2·F3·F6(API) 수용 기준 전체, "같은 입력이면 기록·분석 탭이 같다"
   - 확인: `cargo test --workspace` 통과(120초 이내), clippy 통과 | 명세 검토: 맥락 없는 서브에이전트에게 이 파일·PRD F1~F3·F6·`git diff {시작 커밋}..`을 주고 빠진 것·더한 것·잘못된 것을 받음
 

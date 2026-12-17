@@ -651,6 +651,37 @@ mod tests {
         );
     }
 
+    /// 노선 검색 창(원본 【6-50】 `_search_run`): 번호 글자로 SRCH를 불러 노선 ID·이름·종류를 읽는다
+    #[test]
+    fn api_route_search_by_number() {
+        let (base, seen) = serve(vec![ok(
+            "<itemList><busRouteId>100100100</busRouteId><busRouteNm>650</busRouteNm><routeType>3</routeType></itemList>\
+             <itemList><busRouteId>113900001</busRouteId><busRouteNm>마포09</busRouteNm><routeType>2</routeType></itemList>",
+        )]);
+        let mut c = client(&base, MAIN, BACK);
+        let Reply::Items(items) = c.fetch(Endpoint::Srch, &[("strSrch", "마포 09")]) else {
+            panic!("검색 결과");
+        };
+        let rows: Vec<[&str; 3]> = items
+            .iter()
+            .map(|it| ["busRouteId", "busRouteNm", "routeType"].map(|k| it[k].as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [["100100100", "650", "3"], ["113900001", "마포09", "2"]]
+        );
+        let path = seen.lock().unwrap()[0].clone();
+        let query = path
+            .split("strSrch=")
+            .nth(1)
+            .unwrap_or_default()
+            .split('&')
+            .next()
+            .unwrap_or_default();
+        assert_eq!(percent_decode(query), "마포 09", "{path}");
+        assert_eq!(c.stats_today, [0, 0, 0, 0, 1]);
+    }
+
     #[test]
     fn api_results_never_carry_the_key() {
         // 연결 거부(서버 없음)·타임아웃 모두 결과에 키·URL이 없다
