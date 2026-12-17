@@ -1,0 +1,459 @@
+//! 작업 스레드 알림 → 원본 로그 문구 (원본 【6-12】, REFERENCE R§6).
+//!
+//! 컬러 이모지는 단색 글자로 바꾼다 (F11, D060): 💤→`[정지]`, ⚠→`[경고]`, ❌→`[오류]`, 📅→`[날짜]`, 📁→`[파일]`,
+//! 📊→`[분석]`, ⏰→`[예약]`(D063). ★·▶·■·⚙은 단색이라 그대로.
+//! 화면이 직접 하는 일(기록 중지, 예약 등록·취소, 설정 바꾸기)의 줄은 그 화면 코드가 [`Log::push`]로 쓴다.
+
+use std::collections::{HashSet, VecDeque};
+
+use busr_core::judge::{CORP_NAME, Event};
+use busr_core::record::SaveError;
+use busr_core::session::Update;
+use chrono::NaiveTime;
+
+/// 원본 `setMaximumBlockCount(3000)`
+pub const MAX_LINES: usize = 3000;
+
+/// 알림 하나의 로그 줄들 (시각 없이). 확인 창으로 알리는 알림(`NotReady` 등)과 로그가 없는 알림은 빈 목록.
+/// `Skipped`의 반복 줄이기는 [`Log::update`]가 한다.
+#[must_use]
+pub fn lines(update: &Update) -> Vec<String> {
+    match update {
+        Update::Judge(e) => event_line(e).into_iter().collect(),
+        Update::RoutesReady { selected, .. } => {
+            let none = if selected.is_empty() {
+                " — 왼쪽 노선 목록에서 노선을 체크하세요."
+            } else {
+                ""
+            };
+            vec![format!(
+                "노선 초기화 완료: {}개 노선 선택됨{none}",
+                selected.len()
+            )]
+        }
+        Update::Started { path, interval } => vec![
+            format!("자동 저장 파일: {}", path.display()),
+            format!("▶ 자동 기록을 시작합니다. (주기: {interval}초)"),
+        ],
+        Update::SaveFailed(e) => vec![save_error(e)],
+        Update::Completed {
+            done,
+            live,
+            analysis,
+        } => vec![
+            format!("[파일] 완료 전환: {}", file_name(done)),
+            match analysis {
+                Ok(count) => format!("[분석] 노선 분석 탭 추가 (불법 {count}회)"),
+                Err(e) => format!("[경고] 분석 실패: {e} → 완료 파일에는 원자료만 남습니다."),
+            },
+            format!("[파일] 실시간 기록파일 변경: {}", file_name(live)),
+        ],
+        // 원본은 다음 파일로 넘어가지만 Rust판은 다음 저장 때 다시 시도한다 (D047)
+        Update::CompleteFailed(e) => vec![format!(
+            "[경고] 완료 전환 실패(파일 사용 중) → 다음 저장 때 다시 시도: {e}"
+        )],
+        Update::ConfigFailed(e) => vec![format!("[경고] {e}")],
+        Update::Woke { minutes } => vec![format!("PC 절전으로 {minutes}분 기록 공백")],
+        Update::ScheduleReached { start, applied } => vec![
+            match (start, applied) {
+                (true, true) => "[예약] 예약 시각이 되었습니다. 기록을 시작합니다.",
+                (true, false) => {
+                    "[예약] 예약 시각이 되었으나 이미 기록 중이므로 시작 예약을 해제합니다."
+                }
+                (false, true) => "[예약] 예약 시각이 되었습니다. 기록을 중지합니다.",
+                (false, false) => {
+                    "[예약] 예약 시각이 되었으나 이미 기록이 중지되어 중지 예약을 해제합니다."
+                }
+            }
+            .into(),
+        ],
+        // 원본은 확인 창 (화면이 띄운다), 중지 줄은 중지를 누른 화면이 쓴다
+        // 인증키 확인 결과·API 현황은 창이, 갱신 시각은 상태 줄이 보인다
+        Update::NotReady
+        | Update::NoRoutes
+        | Update::StartFailed(_)
+        | Update::Stopped
+        | Update::KeysChecked { .. }
+        | Update::ApiStats { .. }
+        | Update::Refreshed { .. } => Vec::new(),
+    }
+}
+
+fn event_line(e: &Event) -> Option<String> {
+    Some(match e {
+        Event::Record { record, status } => format!("★ {} {} → {status}", record.route, record.car),
+        Event::Observed(r) => format!(
+            "☆ {} {} → [도착 누락] 마지막 확인 {} {}",
+            r.route, r.car, r.stop, r.time
+        ),
+        Event::Suspended { route, first } => {
+            format!("[정지] {route} 운행 종료 → 첫차 {first} 5분 전까지 POS 정지")
+        }
+        Event::LimitWarning => "[경고] 모든 인증키의 호출 한도가 초과되었습니다.".into(),
+        Event::NewDay => "[날짜] 날짜가 바뀌었습니다. 통계를 초기화합니다.".into(),
+        Event::RoutesFound(names) => format!(
+            "{CORP_NAME} 노선 {}개 확인: {}",
+            names.len(),
+            names.join(", ")
+        ),
+        Event::RouteListFailed => {
+            "[경고] 노선목록 조회 실패 → 저장된 선택 노선만 표시합니다.".into()
+        }
+        Event::RouteLoaded(r) => {
+            let (first, last) = (r.first_stop(), r.last_stop());
+            // 원본은 첫차·막차가 없으면 파이썬 `None`을 찍는다
+            let time = |t: &Option<String>| t.clone().unwrap_or_else(|| "None".into());
+            format!(
+                "  [{}] 첫: {}({}) / 종점: {}({}) / 운수사: {} / 첫차: {} / 막차: {}",
+                r.name,
+                first.name,
+                first.ars,
+                last.name,
+                last.ars,
+                r.corp,
+                time(&r.first_bus),
+                time(&r.last_bus)
+            )
+        }
+        Event::RoutesGone(names) => {
+            format!("[경고] 조회되지 않는 선택 노선 제외: {}", names.join(", "))
+        }
+        Event::NoStations { route } => {
+            format!("[경고] [{route}] 정류소 목록 API 실패 → 출발·도착 판정 비활성")
+        }
+        Event::Skipped { route } => format!("[경고] {route} 응답 오류 → 이번 갱신 건너뜀"),
+        Event::Map { .. } | Event::MapCleared { .. } => return None,
+    })
+}
+
+fn save_error(e: &SaveError) -> String {
+    match e {
+        SaveError::Locked(_) => format!("[경고] {e}"),
+        SaveError::Write(_) => format!("[오류] {e}"),
+    }
+}
+
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// 로그 창의 줄들: `[시:분:초] 문구`, 오래된 줄부터 지워 [`MAX_LINES`]줄까지.
+#[derive(Debug, Default)]
+pub struct Log {
+    lines: VecDeque<String>,
+    /// 응답 오류로 건너뛰는 중인 노선 (D059)
+    skipping: HashSet<String>,
+}
+
+impl Log {
+    pub fn push(&mut self, time: NaiveTime, text: &str) {
+        self.push_plain(&format!("[{}] {text}", time.format("%H:%M:%S")));
+    }
+
+    /// 시각 없는 줄 (늘 해당하는 안내)
+    pub fn push_plain(&mut self, text: &str) {
+        if self.lines.len() == MAX_LINES {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(text.to_owned());
+    }
+
+    /// 알림을 로그에 쓴다. 같은 노선의 `Skipped`가 이어지면 처음 한 번만, 그 노선 응답이 다시 오면
+    /// `{노선} 응답 정상` 한 줄 (D059).
+    pub fn update(&mut self, time: NaiveTime, update: &Update) {
+        if let Update::Judge(e) = update {
+            if let Event::Skipped { route } = e
+                && !self.skipping.insert(route.clone())
+            {
+                return;
+            }
+            if let Event::Map { route, .. } | Event::MapCleared { route } = e
+                && self.skipping.remove(route)
+            {
+                self.push(time, &format!("{route} 응답 정상"));
+            }
+        }
+        for line in lines(update) {
+            self.push(time, &line);
+        }
+    }
+
+    pub fn lines(&self) -> impl Iterator<Item = &str> {
+        self.lines.iter().map(String::as_str)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    use busr_core::analyze::analyze;
+    use busr_core::judge::Route;
+    use busr_core::record::Recorder;
+    use busr_core::xlsx::Record;
+    use chrono::NaiveDate;
+
+    use super::*;
+
+    fn t(s: u32) -> NaiveTime {
+        NaiveTime::from_num_seconds_from_midnight_opt(s, 0).expect("시각")
+    }
+
+    fn judge(e: Event) -> Update {
+        Update::Judge(e)
+    }
+
+    /// 모든 알림 종류 (판정 이벤트 포함). 새 종류가 생기면 `lines`의 match가 먼저 알린다.
+    fn all_updates() -> Vec<Update> {
+        let missing = std::env::temp_dir().join("dbr_log_test_없는_폴더");
+        let now = NaiveDate::from_ymd_opt(2026, 12, 9)
+            .and_then(|d| d.and_hms_opt(10, 0, 0))
+            .expect("시각");
+        let write_error = Recorder::new(&missing, now, None)
+            .save(now)
+            .expect_err("없는 폴더");
+        let analyze_error = analyze(Vec::new(), &[], &HashMap::new()).expect_err("빈 기록");
+        let mut route = Route::default();
+        route.name = "110A고려대".into();
+        route.corp = "대진여객".into();
+        route.first_bus = Some("04:30".into());
+        let record = Record {
+            time: "2026-12-09 10:00:00".into(),
+            kind: "운행시작".into(),
+            stop: "A (01001)".into(),
+            route: "143".into(),
+            car: "서울74사1234".into(),
+        };
+        let mut all = vec![
+            judge(Event::Record {
+                record,
+                status: "[A(01001) 출발]".into(),
+            }),
+            judge(Event::Suspended {
+                route: "143".into(),
+                first: "04:30".into(),
+            }),
+            judge(Event::LimitWarning),
+            judge(Event::NewDay),
+            judge(Event::RoutesFound(vec!["110A고려대".into(), "143".into()])),
+            judge(Event::RouteListFailed),
+            judge(Event::RouteLoaded(Box::new(route))),
+            judge(Event::Map {
+                route: "143".into(),
+                speeds: HashMap::new(),
+                buses: Vec::new(),
+            }),
+            judge(Event::MapCleared {
+                route: "143".into(),
+            }),
+            judge(Event::RoutesGone(vec!["9999".into()])),
+            judge(Event::NoStations {
+                route: "143".into(),
+            }),
+            judge(Event::Skipped {
+                route: "143".into(),
+            }),
+            Update::RoutesReady {
+                list: Vec::new(),
+                selected: Vec::new(),
+                types: HashMap::new(),
+            },
+            Update::Started {
+                path: PathBuf::from("대진여객운행기록_20261209_100000.xlsx"),
+                interval: 25,
+            },
+            Update::NotReady,
+            Update::NoRoutes,
+            Update::StartFailed(SaveError::Locked(std::io::Error::other("사용 중"))),
+            Update::Stopped,
+            Update::SaveFailed(SaveError::Locked(std::io::Error::other("사용 중"))),
+            Update::SaveFailed(write_error),
+            Update::Completed {
+                done: PathBuf::from("대진여객운행기록_20261208_완료.xlsx"),
+                live: PathBuf::from("대진여객운행기록_20261209_030000.xlsx"),
+                analysis: Ok(3),
+            },
+            Update::CompleteFailed(std::io::Error::other("사용 중")),
+            Update::Completed {
+                done: PathBuf::from("x_완료.xlsx"),
+                live: PathBuf::from("y.xlsx"),
+                analysis: Err(analyze_error),
+            },
+            Update::ConfigFailed(busr_core::config::ConfigError::Syntax),
+            Update::Woke { minutes: 40 },
+            Update::ApiStats {
+                today: [1, 2, 3, 4, 5],
+                yesterday: [0; 5],
+            },
+            Update::KeysChecked {
+                main: busr_core::api::KeyCheck::Rejected,
+                back: Some(busr_core::api::KeyCheck::Code("8".into())),
+            },
+        ];
+        // 원본 순서대로 뒤에 둔다 (시험은 끝에서부터 센다)
+        let reached = [(true, true), (true, false), (false, true), (false, false)]
+            .map(|(start, applied)| Update::ScheduleReached { start, applied });
+        let tail = all.split_off(all.len() - 2);
+        all.extend(reached);
+        all.extend(tail);
+        all
+    }
+
+    #[test]
+    fn observed_log_line() {
+        let record = Record {
+            time: "2026-12-09 14:00:00".into(),
+            kind: "도착 누락".into(),
+            stop: "C (01003) · 3번째".into(),
+            route: "143".into(),
+            car: "서울74사1234".into(),
+        };
+        assert_eq!(
+            lines(&Update::Judge(Event::Observed(record))),
+            ["☆ 143 서울74사1234 → [도착 누락] 마지막 확인 C (01003) · 3번째 2026-12-09 14:00:00"]
+        );
+    }
+
+    #[test]
+    fn log_lines_match_original_wording() {
+        let all: Vec<Vec<String>> = all_updates().iter().map(lines).collect();
+        let want: [&[&str]; 13] = [
+            &["★ 143 서울74사1234 → [A(01001) 출발]"],
+            &["[정지] 143 운행 종료 → 첫차 04:30 5분 전까지 POS 정지"],
+            &["[경고] 모든 인증키의 호출 한도가 초과되었습니다."],
+            &["[날짜] 날짜가 바뀌었습니다. 통계를 초기화합니다."],
+            &["대진여객 노선 2개 확인: 110A고려대, 143"],
+            &["[경고] 노선목록 조회 실패 → 저장된 선택 노선만 표시합니다."],
+            &["  [110A고려대] 첫: () / 종점: () / 운수사: 대진여객 / 첫차: 04:30 / 막차: None"],
+            &[],
+            &[],
+            &["[경고] 조회되지 않는 선택 노선 제외: 9999"],
+            &["[경고] [143] 정류소 목록 API 실패 → 출발·도착 판정 비활성"],
+            &["[경고] 143 응답 오류 → 이번 갱신 건너뜀"],
+            &["노선 초기화 완료: 0개 노선 선택됨 — 왼쪽 노선 목록에서 노선을 체크하세요."],
+        ];
+        for (i, w) in want.iter().enumerate() {
+            assert_eq!(all[i], *w, "{i}번째");
+        }
+        assert_eq!(
+            all[13],
+            [
+                "자동 저장 파일: 대진여객운행기록_20261209_100000.xlsx",
+                "▶ 자동 기록을 시작합니다. (주기: 25초)",
+            ]
+        );
+        assert!(all[14..18].iter().all(Vec::is_empty));
+        assert_eq!(all[18], ["[경고] 엑셀 파일이 열려 있어 저장을 건너뜁니다."]);
+        assert!(
+            all[19][0].starts_with("[오류] 저장 오류: "),
+            "{:?}",
+            all[19]
+        );
+        assert_eq!(
+            all[20],
+            [
+                "[파일] 완료 전환: 대진여객운행기록_20261208_완료.xlsx",
+                "[분석] 노선 분석 탭 추가 (불법 3회)",
+                "[파일] 실시간 기록파일 변경: 대진여객운행기록_20261209_030000.xlsx",
+            ]
+        );
+        assert_eq!(
+            all[21],
+            ["[경고] 완료 전환 실패(파일 사용 중) → 다음 저장 때 다시 시도: 사용 중"]
+        );
+        assert_eq!(
+            all[22],
+            [
+                "[파일] 완료 전환: x_완료.xlsx",
+                "[경고] 분석 실패: 원본 엑셀에 정해진 조건에 맞는 데이터가 한 건도 없습니다. → 완료 파일에는 원자료만 남습니다.",
+                "[파일] 실시간 기록파일 변경: y.xlsx",
+            ]
+        );
+        assert_eq!(
+            all[23],
+            ["[경고] 설정 파일 형식이 잘못되어 저장하지 않았습니다"]
+        );
+        assert_eq!(all[24], ["PC 절전으로 40분 기록 공백"]);
+        assert_eq!(
+            all[25..].concat(),
+            [
+                "[예약] 예약 시각이 되었습니다. 기록을 시작합니다.",
+                "[예약] 예약 시각이 되었으나 이미 기록 중이므로 시작 예약을 해제합니다.",
+                "[예약] 예약 시각이 되었습니다. 기록을 중지합니다.",
+                "[예약] 예약 시각이 되었으나 이미 기록이 중지되어 중지 예약을 해제합니다.",
+            ]
+        );
+    }
+
+    #[test]
+    fn log_has_no_color_emoji_or_key() {
+        // 한글·ASCII 밖의 글자는 단색 기호만 (컬러 이모지는 D060·D063 대체표로)
+        let allowed = "★▶■⚙→—·";
+        for update in all_updates() {
+            for line in lines(&update) {
+                let bad: Vec<char> = line
+                    .chars()
+                    .filter(|c| {
+                        !c.is_ascii() && !('가'..='힣').contains(c) && !allowed.contains(*c)
+                    })
+                    .collect();
+                assert!(bad.is_empty(), "{line}: {bad:?}");
+                assert!(
+                    !line.contains("KEY") && !line.contains("ServiceKey"),
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn log_keeps_last_3000_lines() {
+        let mut log = Log::default();
+        for i in 0..=MAX_LINES {
+            log.push(t(0), &i.to_string());
+        }
+        assert_eq!(log.lines().count(), MAX_LINES);
+        assert_eq!(log.lines().next(), Some("[00:00:00] 1"), "첫 줄이 지워짐");
+        assert_eq!(log.lines().last(), Some("[00:00:00] 3000"));
+    }
+
+    #[test]
+    fn log_skipped_once_until_recovered() {
+        let skipped = |r: &str| judge(Event::Skipped { route: r.into() });
+        let mut log = Log::default();
+        log.update(t(3600), &skipped("143"));
+        log.update(t(3625), &skipped("143"));
+        log.update(t(3625), &skipped("162"));
+        log.update(t(3650), &skipped("143"));
+        log.update(
+            t(3675),
+            &judge(Event::MapCleared {
+                route: "143".into(),
+            }),
+        );
+        log.update(t(3700), &skipped("143"));
+        // 정상인 노선의 지도 알림은 줄이 없다
+        log.update(
+            t(3700),
+            &judge(Event::Map {
+                route: "1020".into(),
+                speeds: HashMap::new(),
+                buses: Vec::new(),
+            }),
+        );
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "[01:00:00] [경고] 143 응답 오류 → 이번 갱신 건너뜀",
+                "[01:00:25] [경고] 162 응답 오류 → 이번 갱신 건너뜀",
+                "[01:01:15] 143 응답 정상",
+                "[01:01:40] [경고] 143 응답 오류 → 이번 갱신 건너뜀",
+            ]
+        );
+    }
+}

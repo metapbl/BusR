@@ -1,0 +1,4 @@
+# Pin the exact version. The first use downloads this toolchain separately.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]

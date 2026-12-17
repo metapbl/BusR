@@ -1,0 +1,421 @@
+//! 실시간 저장·완료 전환이 파이썬판 v1.60(`fixtures/live/`, `tools/make_live_golden.py`로 생성)과 같은지(완료 파일은 한 파일, D092), 잠금·덮어쓰기 처리.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use busr_core::analyze::RouteRules;
+use busr_core::record::{Recorder, SaveError};
+use busr_core::xlsx::{Record, SOURCE_SHEET, Source, column_widths, read_done};
+use calamine::{Data, FillPattern, Reader, Xlsx, open_workbook};
+use chrono::NaiveDateTime;
+
+/// `tools/make_live_golden.py`의 `RECORDS`와 같다.
+const RECORDS: [[&str; 5]; 4] = [
+    [
+        "2026-12-08 04:10:05",
+        "운행시작",
+        "정릉산장아파트 (08161)",
+        "143",
+        "서울74사1967",
+    ],
+    [
+        "2026-12-08 22:30:00",
+        "운행종료",
+        "대진여객차고지 (08344)",
+        "143",
+        "서울74사1967",
+    ],
+    [
+        "2026-12-09 02:59:59",
+        "운행종료",
+        "대진여객차고지 (08344)",
+        "1113",
+        "서울74사2001",
+    ],
+    [
+        "2026-12-09 03:00:00",
+        "운행시작",
+        "정릉북한산국립공원입구 (08160)",
+        "110A고려대",
+        "서울74사2068",
+    ],
+];
+
+fn record(r: [&str; 5]) -> Record {
+    let [time, kind, stop, route, car] = r.map(str::to_owned);
+    Record {
+        time,
+        kind,
+        stop,
+        route,
+        car,
+    }
+}
+
+fn source() -> Source {
+    Source {
+        program: "DJ_Bus_Drive_Recorder v1.61".into(),
+        routes: ["110A고려대", "143", "1113"].map(str::to_owned).to_vec(),
+    }
+}
+
+fn at(s: &str) -> NaiveDateTime {
+    NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").expect("시각")
+}
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("dbr-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("임시 폴더");
+    dir
+}
+
+/// 시트마다 (이름, 칸 글자들, 열 폭, 첫 행 서식(굵게·채움색)). 빈 칸과 빈 문자열은 같게 본다.
+type Sheets = Vec<(
+    String,
+    Vec<Vec<String>>,
+    Vec<(u16, f64)>,
+    Vec<(bool, Option<u32>)>,
+)>;
+
+fn sheets(path: &Path) -> Sheets {
+    let mut wb: Xlsx<_> = open_workbook(path).expect("엑셀 열기");
+    wb.sheet_names()
+        .into_iter()
+        .map(|name| {
+            let range = wb.worksheet_range(&name).expect("시트");
+            let cells = range
+                .rows()
+                .map(|row| row.iter().map(Data::to_string).collect())
+                .collect();
+            let widths = column_widths(path, &name).expect("열 폭");
+            let styles = wb.worksheet_style(&name).expect("서식");
+            let header = (0..5)
+                .map(|c| {
+                    let s = styles.get((0, c));
+                    let bold = s
+                        .and_then(|s| s.font.as_ref())
+                        .is_some_and(calamine::Font::is_bold);
+                    let fill = s
+                        .and_then(|s| s.fill.as_ref())
+                        .filter(|f| f.pattern == FillPattern::Solid)
+                        .and_then(calamine::Fill::get_color)
+                        .map(|c| c.to_argb() & 0x00FF_FFFF);
+                    (bold, fill)
+                })
+                .collect();
+            (name, cells, widths, header)
+        })
+        .collect()
+}
+
+fn names(path: &Path) -> Vec<String> {
+    sheets(path).into_iter().map(|(n, ..)| n).collect()
+}
+
+#[test]
+fn record_live_file_matches_python() {
+    let dir = temp_dir("record-live");
+    let mut rec = Recorder::new(&dir, at("2026-12-09 03:30:00"), Some(source()));
+    for r in RECORDS {
+        rec.push(record(r));
+    }
+    assert!(rec.unsaved());
+    rec.save(at("2026-12-09 03:30:00")).unwrap();
+    assert!(!rec.unsaved());
+    assert_eq!(
+        rec.live_path(),
+        dir.join("대진여객운행기록_20261209_033000.xlsx")
+    );
+    // 02:59:59는 전날(12-08) 시트, 03:00:00은 그날 시트
+    assert_eq!(sheets(rec.live_path()), sheets(&fixture("live/live.xlsx")));
+    assert_eq!(
+        fs::read_dir(&dir).unwrap().count(),
+        1,
+        "임시 파일이 남으면 안 된다"
+    );
+}
+
+#[test]
+fn record_rollover_matches_python() {
+    let dir = temp_dir("record-rollover");
+    let mut rec = Recorder::new(&dir, at("2026-12-09 10:00:00"), Some(source()));
+    for r in &RECORDS[..3] {
+        rec.push(record(*r));
+    }
+    rec.save(at("2026-12-09 10:00:00")).unwrap();
+
+    let done = rec
+        .rollover(at("2026-12-09 10:00:05"), &RouteRules::new())
+        .unwrap()
+        .unwrap()
+        .path;
+    assert_eq!(done, dir.join("대진여객운행기록_20261208_완료.xlsx"));
+    assert_eq!(rec.records(), &[] as &[Record]);
+    assert!(rec.unsaved(), "넘긴 뒤 새 실시간 파일을 만들어야 한다");
+    rec.save(at("2026-12-09 10:00:05")).unwrap();
+    assert_eq!(
+        rec.live_path(),
+        dir.join("대진여객운행기록_20261209_100005.xlsx")
+    );
+    // 원자료 탭은 파이썬판 완료 파일의 날짜 시트와 같고 이름만 다르다, 뒤에 노선 분석 탭 (D092)
+    let mut got = sheets(&done);
+    let tabs: Vec<&str> = got.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(
+        tabs,
+        [SOURCE_SHEET, "2026-12-08 전체데이터(시간순)", "143", "1113"]
+    );
+    got.truncate(2);
+    got[1].0 = "2026-12-08".into();
+    assert_eq!(got, sheets(&fixture("live/done.xlsx")));
+    assert_eq!(
+        sheets(rec.live_path()),
+        sheets(&fixture("live/live_empty.xlsx"))
+    );
+    assert!(
+        rec.rollover(at("2026-12-09 10:00:10"), &RouteRules::new())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn record_rollover_never_overwrites_done() {
+    let dir = temp_dir("record-exists");
+    let old = dir.join("대진여객운행기록_20261208_완료.xlsx");
+    fs::write(&old, b"old").unwrap();
+    let mut rec = Recorder::new(&dir, at("2026-12-09 10:00:00"), None);
+    rec.push(record(RECORDS[0]));
+    rec.save(at("2026-12-09 10:00:00")).unwrap();
+    let done = rec
+        .rollover(at("2026-12-09 10:00:05"), &RouteRules::new())
+        .unwrap()
+        .unwrap()
+        .path;
+    assert_eq!(done, dir.join("대진여객운행기록_20261208_완료_1.xlsx"));
+    assert_eq!(fs::read(&old).unwrap(), b"old");
+}
+
+#[test]
+fn record_rollover_without_live_file_keeps_past_days_only() {
+    // 첫 저장이 모두 실패해 실시간 파일이 없는 채로 날짜가 바뀜
+    let dir = temp_dir("record-no-live");
+    let mut rec = Recorder::new(&dir, at("2026-12-09 02:50:00"), None);
+    for r in RECORDS {
+        rec.push(record(r));
+    }
+    let done = rec
+        .rollover(at("2026-12-09 10:00:00"), &RouteRules::new())
+        .unwrap()
+        .unwrap()
+        .path;
+    assert_eq!(done, dir.join("대진여객운행기록_20261208_완료.xlsx"));
+    assert_eq!(names(&done)[0], "2026-12-08 전체데이터(시간순)");
+    assert_eq!(rec.records(), [record(RECORDS[3])]);
+    rec.save(at("2026-12-09 10:00:00")).unwrap();
+    assert_eq!(names(rec.live_path()), ["2026-12-09"]);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+}
+
+#[test]
+fn record_observed_sheet_follows_business_day() {
+    // 도착 누락은 맨 뒤 "누락 관찰" 시트, 영업일이 지나면 그날 기록과 함께 완료 파일로 (D093)
+    let dir = temp_dir("record-observed");
+    let mut rec = Recorder::new(&dir, at("2026-12-09 03:30:00"), None);
+    for r in RECORDS {
+        rec.push(record(r));
+    }
+    let obs = |time| {
+        record([
+            time,
+            "도착 누락",
+            "C (01003) · 3번째",
+            "143",
+            "서울74사1234",
+        ])
+    };
+    rec.push_observed(obs("2026-12-09 02:40:00"));
+    rec.push_observed(obs("2026-12-09 03:20:00"));
+    rec.save(at("2026-12-09 03:30:00")).unwrap();
+    assert_eq!(
+        names(rec.live_path()),
+        ["2026-12-08", "2026-12-09", "누락 관찰"]
+    );
+    assert_eq!(read_done(rec.live_path()).unwrap().0.len(), RECORDS.len());
+    // 영업일이 바뀌는 갱신에서 닫힌 도착 누락은 아직 저장 전이다
+    rec.push_observed(obs("2026-12-09 02:59:00"));
+    let done = rec
+        .rollover(at("2026-12-09 10:00:00"), &RouteRules::new())
+        .unwrap()
+        .unwrap()
+        .path;
+    rec.save(at("2026-12-09 10:00:00")).unwrap();
+    let observed = |path: &Path| {
+        let all = sheets(path);
+        let (_, cells, ..) = all.into_iter().find(|(n, ..)| n == "누락 관찰").unwrap();
+        cells
+            .into_iter()
+            .skip(1)
+            .map(|r| r[0].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        observed(&done),
+        ["2026-12-09 02:40:00", "2026-12-09 02:59:00"]
+    );
+    assert_eq!(
+        names(&done),
+        ["2026-12-08 전체데이터(시간순)", "누락 관찰", "143", "1113"]
+    );
+    assert_eq!(observed(rec.live_path()), ["2026-12-09 03:20:00"]);
+    assert!(!rec.unsaved());
+}
+
+#[test]
+fn record_source_sheet_option() {
+    let dir = temp_dir("record-source");
+    let mut rec = Recorder::new(&dir, at("2026-12-09 10:00:00"), Some(source()));
+    rec.push(record(RECORDS[3]));
+    rec.save(at("2026-12-09 10:00:00")).unwrap();
+    assert_eq!(names(rec.live_path()), [SOURCE_SHEET, "2026-12-09"]);
+    rec.source = None;
+    rec.save(at("2026-12-09 10:00:01")).unwrap();
+    assert_eq!(names(rec.live_path()), ["2026-12-09"]);
+}
+
+#[test]
+fn record_rollover_writes_one_day_file() {
+    // 03:00 넘긴 첫 저장: 출처·원자료·노선 분석 탭이 든 _완료 하나, 실시간 파일은 지운다 (D092)
+    let dir = temp_dir("record-day-file");
+    let mut rec = Recorder::new(&dir, at("2026-12-09 02:00:00"), Some(source()));
+    for r in &RECORDS[..3] {
+        rec.push(record(*r));
+    }
+    rec.save(at("2026-12-09 02:00:00")).unwrap();
+    let live = rec.live_path().to_owned();
+    rec.push(record(RECORDS[3]));
+    let rules: RouteRules = [("143", (1, 0))].map(|(r, v)| (r.to_owned(), v)).into();
+    let done = rec
+        .rollover(at("2026-12-09 03:00:30"), &rules)
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.analysis.unwrap(), 0);
+    assert_eq!(
+        names(&done.path),
+        [SOURCE_SHEET, "2026-12-08 전체데이터(시간순)", "143", "1113"]
+    );
+    // 분석 탭은 기록으로 읽지 않는다
+    assert_eq!(read_done(&done.path).unwrap().0.len(), 3);
+    assert!(!live.exists(), "실시간 파일은 지운다");
+    assert_eq!(
+        fs::read_dir(&dir).unwrap().count(),
+        1,
+        "임시·옮긴 파일이 남으면 안 된다"
+    );
+    let source_rows = |p: &Path| {
+        sheets(p)
+            .into_iter()
+            .find(|(n, ..)| n == SOURCE_SHEET)
+            .unwrap()
+    };
+    assert_eq!(
+        source_rows(&done.path),
+        source_rows(&fixture("live/live.xlsx"))
+    );
+    // 오늘 기록은 새 실시간 파일로
+    rec.save(at("2026-12-09 03:00:30")).unwrap();
+    assert_eq!(read_done(rec.live_path()).unwrap().0, [record(RECORDS[3])]);
+}
+
+#[test]
+fn record_rollover_analysis_failure_keeps_raw_tabs() {
+    // 모든 차량이 운행 횟수를 넘어 분석할 기록이 없음 → 원자료 탭만 남기고 분석 실패를 알린다
+    let dir = temp_dir("record-analysis-fail");
+    let mut rec = Recorder::new(&dir, at("2026-12-09 02:00:00"), None);
+    for r in &RECORDS[..3] {
+        rec.push(record(*r));
+    }
+    rec.save(at("2026-12-09 02:00:00")).unwrap();
+    let rules: RouteRules = [("143", (0, 0)), ("1113", (0, 0))]
+        .map(|(r, v)| (r.to_owned(), v))
+        .into();
+    let done = rec
+        .rollover(at("2026-12-09 03:00:30"), &rules)
+        .unwrap()
+        .unwrap();
+    assert!(done.analysis.is_err());
+    assert_eq!(names(&done.path), ["2026-12-08 전체데이터(시간순)"]);
+    assert_eq!(read_done(&done.path).unwrap().0.len(), 3);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+}
+
+/// 엑셀처럼 다른 프로그램이 지우기·바꾸기를 막고 연다.
+#[cfg(windows)]
+fn lock(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .expect("잠금")
+}
+
+#[cfg(windows)]
+#[test]
+fn record_locked_file_skips_save_and_catches_up() {
+    let dir = temp_dir("record-locked");
+    let mut rec = Recorder::new(&dir, at("2026-12-09 10:00:00"), None);
+    rec.push(record(RECORDS[3]));
+    rec.save(at("2026-12-09 10:00:00")).unwrap();
+    let guard = lock(rec.live_path());
+    rec.push(record(RECORDS[3]));
+    let err = rec.save(at("2026-12-09 10:00:30")).unwrap_err();
+    assert!(matches!(err, SaveError::Locked(_)), "{err:?}");
+    assert_eq!(err.to_string(), "엑셀 파일이 열려 있어 저장을 건너뜁니다.");
+    assert!(rec.unsaved());
+    assert_eq!(
+        fs::read_dir(&dir).unwrap().count(),
+        1,
+        "임시 파일이 남으면 안 된다"
+    );
+    drop(guard);
+    rec.save(at("2026-12-09 10:01:00")).unwrap();
+    assert_eq!(read_done(rec.live_path()).unwrap().0.len(), 2);
+}
+
+#[cfg(windows)]
+#[test]
+fn record_rollover_rename_failure_retries_next_time() {
+    let dir = temp_dir("record-rename");
+    let mut rec = Recorder::new(&dir, at("2026-12-09 10:00:00"), None);
+    rec.push(record(RECORDS[0]));
+    rec.save(at("2026-12-09 10:00:00")).unwrap();
+    let live = rec.live_path().to_owned();
+    let guard = lock(&live);
+    assert!(
+        rec.rollover(at("2026-12-09 10:00:05"), &RouteRules::new())
+            .is_err()
+    );
+    assert_eq!(rec.live_path(), live);
+    assert_eq!(rec.records().len(), 1);
+    drop(guard);
+    let done = rec
+        .rollover(at("2026-12-09 10:00:10"), &RouteRules::new())
+        .unwrap()
+        .unwrap()
+        .path;
+    assert_eq!(read_done(&done).unwrap().0.len(), 1);
+    assert_eq!(rec.records(), &[] as &[Record]);
+    assert!(!live.exists());
+    assert_eq!(
+        fs::read_dir(&dir).unwrap().count(),
+        1,
+        "옮긴 실시간 파일이 남으면 안 된다"
+    );
+}

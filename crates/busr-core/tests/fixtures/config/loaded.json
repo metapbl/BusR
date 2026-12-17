@@ -1,0 +1,458 @@
+{
+ "changes": {
+  "refresh_interval": 60,
+  "autostart": true,
+  "add_route": [
+   "100100099",
+   "1113"
+  ],
+  "rule": [
+   "1113",
+   [
+    14,
+    7
+   ]
+  ]
+ },
+ "loaded": {
+  "missing": {
+   "autostart": false,
+   "source_sheet": true,
+   "refresh_interval": 25,
+   "selected": [],
+   "rules": [
+    [
+     "110A고려대",
+     6,
+     3
+    ],
+    [
+     "110B국민대",
+     6,
+     3
+    ],
+    [
+     "143",
+     4,
+     2
+    ],
+    [
+     "162",
+     6,
+     3
+    ],
+    [
+     "1020",
+     10,
+     5
+    ],
+    [
+     "1113",
+     14,
+     7
+    ]
+   ]
+  },
+  "example": {
+   "autostart": false,
+   "source_sheet": true,
+   "refresh_interval": 25,
+   "selected": [],
+   "rules": [
+    [
+     "110A고려대",
+     6,
+     3
+    ],
+    [
+     "110B국민대",
+     6,
+     3
+    ],
+    [
+     "143",
+     4,
+     2
+    ],
+    [
+     "162",
+     6,
+     3
+    ],
+    [
+     "1020",
+     10,
+     5
+    ],
+    [
+     "1113",
+     14,
+     7
+    ]
+   ]
+  },
+  "values": {
+   "autostart": true,
+   "source_sheet": false,
+   "refresh_interval": 40,
+   "selected": [
+    [
+     "100100001",
+     "110A새이름"
+    ],
+    [
+     "100100002",
+     "143"
+    ]
+   ],
+   "rules": [
+    [
+     "143",
+     4,
+     2
+    ],
+    [
+     "1020",
+     10,
+     0
+    ],
+    [
+     "110A고려대",
+     6,
+     3
+    ]
+   ]
+  },
+  "interval_abc": {
+   "autostart": true,
+   "source_sheet": true,
+   "refresh_interval": 25,
+   "selected": [],
+   "rules": [
+    [
+     "110A고려대",
+     6,
+     3
+    ],
+    [
+     "110B국민대",
+     6,
+     3
+    ],
+    [
+     "143",
+     4,
+     2
+    ],
+    [
+     "162",
+     6,
+     3
+    ],
+    [
+     "1020",
+     10,
+     5
+    ],
+    [
+     "1113",
+     14,
+     7
+    ]
+   ]
+  },
+  "interval_5": {
+   "autostart": false,
+   "source_sheet": false,
+   "refresh_interval": 25,
+   "selected": [],
+   "rules": [
+    [
+     "110A고려대",
+     6,
+     3
+    ],
+    [
+     "110B국민대",
+     6,
+     3
+    ],
+    [
+     "143",
+     4,
+     2
+    ],
+    [
+     "162",
+     6,
+     3
+    ],
+    [
+     "1020",
+     10,
+     5
+    ],
+    [
+     "1113",
+     14,
+     7
+    ]
+   ]
+  },
+  "rules_bad": {
+   "autostart": false,
+   "source_sheet": true,
+   "refresh_interval": 25,
+   "selected": [
+    [
+     "1",
+     "143"
+    ]
+   ],
+   "rules": [
+    [
+     "143",
+     4,
+     2
+    ]
+   ]
+  },
+  "dup_key": {
+   "autostart": false,
+   "source_sheet": true,
+   "refresh_interval": 25,
+   "selected": [],
+   "rules": [
+    [
+     "110A고려대",
+     6,
+     3
+    ],
+    [
+     "110B국민대",
+     6,
+     3
+    ],
+    [
+     "143",
+     4,
+     2
+    ],
+    [
+     "162",
+     6,
+     3
+    ],
+    [
+     "1020",
+     10,
+     5
+    ],
+    [
+     "1113",
+     14,
+     7
+    ]
+   ]
+  },
+  "dup_section": {
+   "autostart": false,
+   "source_sheet": true,
+   "refresh_interval": 25,
+   "selected": [],
+   "rules": [
+    [
+     "110A고려대",
+     6,
+     3
+    ],
+    [
+     "110B국민대",
+     6,
+     3
+    ],
+    [
+     "143",
+     4,
+     2
+    ],
+    [
+     "162",
+     6,
+     3
+    ],
+    [
+     "1020",
+     10,
+     5
+    ],
+    [
+     "1113",
+     14,
+     7
+    ]
+   ]
+  },
+  "no_header": {
+   "autostart": false,
+   "source_sheet": true,
+   "refresh_interval": 25,
+   "selected": [],
+   "rules": [
+    [
+     "110A고려대",
+     6,
+     3
+    ],
+    [
+     "110B국민대",
+     6,
+     3
+    ],
+    [
+     "143",
+     4,
+     2
+    ],
+    [
+     "162",
+     6,
+     3
+    ],
+    [
+     "1020",
+     10,
+     5
+    ],
+    [
+     "1113",
+     14,
+     7
+    ]
+   ]
+  },
+  "bom": {
+   "autostart": false,
+   "source_sheet": true,
+   "refresh_interval": 25,
+   "selected": [],
+   "rules": [
+    [
+     "110A고려대",
+     6,
+     3
+    ],
+    [
+     "110B국민대",
+     6,
+     3
+    ],
+    [
+     "143",
+     4,
+     2
+    ],
+    [
+     "162",
+     6,
+     3
+    ],
+    [
+     "1020",
+     10,
+     5
+    ],
+    [
+     "1113",
+     14,
+     7
+    ]
+   ]
+  },
+  "syntax": {
+   "autostart": false,
+   "source_sheet": true,
+   "refresh_interval": 30,
+   "selected": [
+    [
+     "1",
+     "a"
+    ],
+    [
+     "2",
+     "b"
+    ]
+   ],
+   "rules": [
+    [
+     "110A고려대",
+     6,
+     3
+    ],
+    [
+     "110B국민대",
+     6,
+     3
+    ],
+    [
+     "143",
+     4,
+     2
+    ],
+    [
+     "162",
+     6,
+     3
+    ],
+    [
+     "1020",
+     10,
+     5
+    ],
+    [
+     "1113",
+     14,
+     7
+    ]
+   ]
+  },
+  "crlf": {
+   "autostart": true,
+   "source_sheet": true,
+   "refresh_interval": 15,
+   "selected": [],
+   "rules": [
+    [
+     "110A고려대",
+     6,
+     3
+    ],
+    [
+     "110B국민대",
+     6,
+     3
+    ],
+    [
+     "143",
+     4,
+     2
+    ],
+    [
+     "162",
+     6,
+     3
+    ],
+    [
+     "1020",
+     10,
+     5
+    ],
+    [
+     "1113",
+     14,
+     7
+    ]
+   ]
+  }
+ }
+}

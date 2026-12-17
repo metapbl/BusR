@@ -1,0 +1,2357 @@
+//! 메인 창: 메뉴, 기록 표, 로그, 작업 스레드와 주고받기 (원본 【6-1】【6-3】~【6-6】, F11).
+//!
+//! 화면 스레드는 네트워크·파일 작업을 하지 않는다: 노선 조회·저장·ini 쓰기는 작업 스레드 명령으로,
+//! OS 보관소 쓰기·지우기는 짧은 스레드로 (D025).
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use busr_core::api::{BASE_URL, Client, KeyCheck, TIMEOUT};
+use busr_core::config::{Config, Theme};
+use busr_core::judge::{CORP_NAME, Event};
+use busr_core::session::{Command, Session, Settings, Update};
+use chrono::{Local, NaiveDateTime};
+use eframe::egui::{
+    self, Align, CentralPanel, Color32, CornerRadius, FontData, FontDefinitions, FontFamily,
+    FontId, Key, KeyboardShortcut, Layout, MenuBar, Modifiers, Panel, RichText, ScrollArea, Stroke,
+    TextStyle, ThemePreference, Ui,
+};
+
+use eframe::egui::emath::GuiRounding as _;
+
+use crate::dialogs::{
+    self, IntervalDialog, KeyAction, KeyDialog, Outcome, RulesDialog, ScheduleDialog,
+};
+use crate::images;
+use crate::keys::{self, Keys, Verdict};
+use crate::log::Log;
+use crate::map::{self, Icons, RouteMap};
+use crate::theme::{self, System};
+
+/// 가장 작은 글자 크기: 9pt (96dpi에서 12px, F11)
+pub const MIN_TEXT: f32 = 12.0;
+/// 본문·단추 글자 크기 (OS 텍스트 크기 100%일 때)
+const BODY: f32 = 13.5;
+
+/// 메뉴 항목 (F11 메뉴 재편, D049). 기록 중이면 [기록]의 앞 두 항목은 "기록 중지"·"예약 기록 중지".
+/// 노선 고르기는 메뉴가 아니라 지도 왼쪽 노선 목록이다 (D085).
+pub const MENU_RECORD: [&str; 3] = ["기록 시작", "예약 기록 시작", "프로그램 종료"];
+pub const MENU_SETTINGS: [&str; 6] = [
+    "인증키 입력",
+    "갱신주기 입력",
+    "운행 횟수 · 교대 설정",
+    "엑셀 출처 표시 시트 추가",
+    "실행 시 자동 기록 시작",
+    "테마",
+];
+pub const MENU_THEME: [(&str, Theme); 3] = [
+    ("시스템 기본", Theme::System),
+    ("라이트모드", Theme::Light),
+    ("다크모드", Theme::Dark),
+];
+pub const MENU_HELP: [&str; 3] = ["단축키", "API 현황 보기", "프로그램 정보 보기"];
+pub const MENUS: [&str; 3] = ["기록", "설정", "도움말"];
+/// 노선 목록의 종류 색 점 지름 (점)
+const DOT: f32 = 10.0;
+/// 노선 목록 패널 폭 (D085)
+const ROUTES_W: f32 = 140.0;
+/// 접은 노선 목록: 펼치기 단추만
+const FOLDED_W: f32 = 36.0;
+
+/// 창 최소 크기 (D088): 노선 목록·지도 몫·기록 표 최소 폭이 들어가고, 1366×768 화면에 들어간다
+pub const MIN_WINDOW: [f32; 2] = [1100.0, 680.0];
+/// 로그 칸 아래 여백 (D091)
+const LOG_BOTTOM: f32 = 8.0;
+/// 펼친 로그 패널을 끌어 줄여도 보이는 로그 줄 수 (D097)
+const LOG_MIN_LINES: usize = 3;
+/// 기록 표가 비켜 줘야 하는 지도 몫 (D088)
+const CENTER_MIN: f32 = 600.0;
+const RECORDS_MIN: f32 = 360.0;
+/// 기록 표 처음 폭
+const RECORDS_W: f32 = 560.0;
+
+/// 기록 시작 때 안내 (D044·D088·D090): 막는 것과 못 막는 것, 그래서 하지 말 것
+const SLEEP_NOTE: &str = "(주의) 기록 중 자동 절전은 프로그램이 차단하지만, 노트북 덮개를 닫거나 직접 절전모드를 실행하면 그동안 기록되지 않습니다.";
+
+const RECORD_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
+const FOLDER_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+
+/// 기록 표 한 행 (원본 【5】: 시각·노선·차량번호·상태)
+struct Row {
+    time: String,
+    route: String,
+    car: String,
+    status: String,
+}
+
+/// 메뉴바 상태 줄 (D083): 기록 중인지, 마지막·다음 갱신, 예약
+#[derive(Clone, Copy)]
+struct Status {
+    recording: bool,
+    /// 마지막 갱신, 다음 갱신 예정
+    refreshed: Option<(NaiveDateTime, NaiveDateTime)>,
+    start_at: Option<NaiveDateTime>,
+    stop_at: Option<NaiveDateTime>,
+}
+
+impl Status {
+    /// 보일 글과 경고 여부: 다음 갱신 예정에서 60초를 넘기면 경고 (깨어남 판정과 같은 여유, D044)
+    fn line(&self, now: NaiveDateTime) -> (String, bool) {
+        let day = |t: NaiveDateTime| t.format("%Y-%m-%d %H:%M").to_string();
+        if !self.recording {
+            let text = self.start_at.map_or_else(
+                || "○ 기록 대기".to_owned(),
+                |t| format!("○ 시작 예약 {}", day(t)),
+            );
+            return (text, false);
+        }
+        let (mut text, warn) = match self.refreshed {
+            None => ("● 기록 중 · 첫 갱신 기다리는 중".to_owned(), false),
+            Some((at, next)) => {
+                let clock = at.format("%H:%M:%S");
+                let late = now - next;
+                if late > chrono::TimeDelta::seconds(60) {
+                    let minutes = (now - at).num_minutes();
+                    (
+                        format!("● 기록 중 · {minutes}분째 갱신 없음 (마지막 {clock})"),
+                        true,
+                    )
+                } else {
+                    let left = (next - now).num_seconds().max(0);
+                    (
+                        format!("● 기록 중 · 마지막 갱신 {clock} · 다음 {left}초"),
+                        false,
+                    )
+                }
+            }
+        };
+        if let Some(t) = self.stop_at {
+            text = format!("{text} · 중지 예약 {}", day(t));
+        }
+        (text, warn)
+    }
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "서로 무관한 화면 상태(노선 준비·로그 접힘·보관소·자동 시작·종료 확인)"
+)]
+pub struct App {
+    ctx: egui::Context,
+    config_path: PathBuf,
+    config: Config,
+    commands: Sender<Command>,
+    updates: Receiver<Update>,
+    worker: Option<JoinHandle<()>>,
+    log: Log,
+    log_open: bool,
+    /// 노선 목록 (ID, 이름), 노선 번호 순
+    route_list: Vec<(String, String)>,
+    /// 노선 ID → 노선 종류 코드 (노선 목록 묶음·색 점, D085)
+    route_types: HashMap<String, String>,
+    /// 노선 목록 패널이 펼쳐져 있다
+    routes_open: bool,
+    /// 노선 준비가 끝났다 (원본 `routes_ready`)
+    ready: bool,
+    /// 기록 중인 실시간 파일 (기록 중이 아니면 `None`)
+    live: Option<PathBuf>,
+    /// 노선 목록에서 고른, 지도에 보이는 노선 이름
+    map_route: Option<String>,
+    /// 노선 이름 → 지도 자료 (원본 `route_map_panels`)
+    maps: HashMap<String, RouteMap>,
+    /// 클릭해 고정한 말풍선의 차량 ID
+    pinned: Option<String>,
+    /// 버스 아이콘 (지도를 처음 그릴 때 만든다)
+    icons: Option<Icons>,
+    /// 도착 예정 카운트다운의 지난 1초 (원본 1초 타이머, 기록 중에만)
+    tick: Instant,
+    departs: Vec<Row>,
+    arrives: Vec<Row>,
+    /// 지금 쓰는 인증키 (OS 보관소에 못 넣었으면 메모리에만, D046)
+    keys: Keys,
+    /// OS 보관소에 키가 있다 ([삭제]를 보인다)
+    stored: bool,
+    key_dialog: Option<KeyDialog>,
+    /// 보관소 조작 스레드의 결과
+    vault: (Sender<Vault>, Receiver<Vault>),
+    /// 확인만 있는 안내창 (D046, 원본 경고 팝업)
+    notice: Option<String>,
+    interval_dialog: Option<IntervalDialog>,
+    schedule_dialog: Option<ScheduleDialog>,
+    rules_dialog: Option<RulesDialog>,
+    /// 예·아니오 확인 창
+    confirm: Option<Confirm>,
+    /// 시작·중지 예약 시각 (작업 스레드도 같은 값을 들고 시각이 되면 알린다)
+    start_at: Option<NaiveDateTime>,
+    stop_at: Option<NaiveDateTime>,
+    /// 사용자가 고른 기록 표 폭: 창을 줄였다 키워도 이 폭으로 돌아온다 (D088)
+    records_w: f32,
+    /// 기록 중 마지막 갱신과 다음 갱신 예정 (상태 줄, D083)
+    refreshed: Option<(NaiveDateTime, NaiveDateTime)>,
+    /// 실행 시 자동 기록 시작이 아직 남았다 (첫 노선 준비 때 한 번, 원본 【6-28】)
+    autostart: bool,
+    /// 기록 중 OS 절전 방지 (D044). 놓으면 풀린다
+    awake: Option<keepawake::KeepAwake>,
+    /// 종료를 확인했다 (다음 닫기 요청은 그대로 닫는다)
+    quitting: bool,
+    /// 열린 [도움말] 창
+    help: Option<Help>,
+    /// 공공누리 마크 (프로그램 정보를 처음 열 때 만든다)
+    kogl: Option<egui::TextureHandle>,
+    /// 라이선스 전문 폴더 (실행 파일 폴더의 licenses)
+    licenses: PathBuf,
+    /// 노선 목록 체크로 정보를 받는 중인 노선 ID
+    adding: Option<String>,
+    /// 진단 측정 (`DBR_DIAG`)
+    diag: Option<Diag>,
+}
+
+/// 속도 진단 (PRD §5 멈춤 측정, D054): 실행부터 첫 화면·노선목록 준비까지, 한 장 그리는 데 100ms를 넘긴 횟수
+pub struct Diag {
+    started: Instant,
+    shown: bool,
+    routes: bool,
+    slow: u32,
+}
+
+impl Diag {
+    pub fn new(started: Instant) -> Self {
+        Self {
+            started,
+            shown: false,
+            routes: false,
+            slow: 0,
+        }
+    }
+
+    fn since(&self) -> u128 {
+        self.started.elapsed().as_millis()
+    }
+
+    /// 매 화면: `cpu`는 직전 화면을 그린 시간(초, eframe `cpu_usage`)
+    fn frame(&mut self, cpu: Option<f32>) -> Option<String> {
+        if !self.shown {
+            self.shown = true;
+            return Some(format!("[진단] 첫 화면: 실행부터 {}ms", self.since()));
+        }
+        let ms = cpu? * 1000.0;
+        (ms > 100.0).then(|| {
+            self.slow += 1;
+            format!("[진단] 화면 한 장 {ms:.0}ms — 100ms 초과 {}회", self.slow)
+        })
+    }
+
+    /// 첫 노선목록 준비 (원본 "노선 초기화 완료")
+    fn routes_ready(&mut self) -> Option<String> {
+        (!self.routes).then(|| {
+            self.routes = true;
+            format!("[진단] 노선목록 준비: 실행부터 {}ms", self.since())
+        })
+    }
+}
+
+/// [도움말] 창 (원본 【6-49】【6-50】, F11 단축키)
+enum Help {
+    Shortcuts,
+    /// 작업 스레드 답을 기다리면 `None`
+    Api(Option<([u32; 5], [u32; 5])>),
+    Info,
+}
+
+/// 예·아니오 확인 창이 묻는 것 (원본 【6-24】【6-31】【6-44】【6-51】)
+#[derive(Clone, Copy)]
+enum Confirm {
+    /// 시작 예약이 있는데 [기록 시작]
+    CancelSchedule,
+    /// 화면에 이전 기록이 있는데 [기록 시작]
+    PreviousRecords,
+    /// 중지 예약이 있는데 [기록 중지]
+    StopScheduled,
+    Stop,
+    /// 화면에 이전 기록이 있는데 시작 예약
+    ScheduleOver(NaiveDateTime),
+    Quit,
+}
+
+impl Confirm {
+    fn text(&self) -> (&'static str, &'static str) {
+        const PREVIOUS: &str = "이전 기록이 있습니다.\n기록을 새로 시작하면 화면의 이전 기록이 지워지고,\n새로운 파일에 기록됩니다.\n(저장된 엑셀 파일은 유지됩니다)";
+        match self {
+            Self::CancelSchedule => (
+                "예약 확인",
+                "예약이 설정되어 있습니다.\n지금 바로 기록을 시작하면 예약이 취소됩니다.\n바로 시작하시겠습니까?",
+            ),
+            Self::PreviousRecords | Self::ScheduleOver(_) => ("이전 기록 있음", PREVIOUS),
+            Self::StopScheduled => (
+                "중지 확인",
+                "중지 예약이 설정되어 있습니다.\n지금 바로 중지하면 예약이 취소됩니다.\n바로 중지하시겠습니까?",
+            ),
+            Self::Stop => ("중지 확인", "정말 기록을 중지하시겠습니까?"),
+            Self::Quit => ("종료 확인", "프로그램을 종료하시겠습니까?"),
+        }
+    }
+}
+
+/// OS 보관소 조작 결과
+enum Vault {
+    Saved {
+        keys: Keys,
+        limited: bool,
+        result: Result<(), &'static str>,
+    },
+    Deleted(Result<(), &'static str>),
+}
+
+impl App {
+    fn recording(&self) -> bool {
+        self.live.is_some()
+    }
+
+    fn has_key(&self) -> bool {
+        !self.keys.main.is_empty()
+    }
+
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        dir: PathBuf,
+        config_path: PathBuf,
+        config: Config,
+        fonts: Option<FontDefinitions>,
+        (keys, notice): (Keys, Option<&'static str>),
+        diag: Option<Diag>,
+    ) -> Self {
+        let ctx = cc.egui_ctx.clone();
+        let mut log = Log::default();
+        let autostart = config.autostart;
+        let licenses = dir.join("licenses");
+        let fonts = fonts.unwrap_or_else(|| {
+            log.push(
+                Local::now().time(),
+                "[경고] 시스템 글꼴을 찾지 못해 기본 글꼴로 표시합니다.",
+            );
+            // 지도가 쓰는 굵은 글꼴 이름은 기본 글꼴로 둔다
+            let mut f = FontDefinitions::default();
+            let regular = f.families[&FontFamily::Proportional].clone();
+            f.families.insert(FontFamily::Name("bold".into()), regular);
+            f
+        });
+        ctx.set_fonts(fonts);
+        let scale = os_text_scale();
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            ctx.set_visuals_of(theme, arche_visuals(theme));
+        }
+        ctx.all_styles_mut(arche_sizes);
+        ctx.all_styles_mut(|s| text_scale(s, scale));
+        ctx.set_theme(theme_preference(config.theme));
+
+        let (tx, updates) = mpsc::channel();
+        let repaint = ctx.clone();
+        let session = Session::new(
+            Client::new(BASE_URL, &keys.main, &keys.back, TIMEOUT),
+            Settings {
+                dir,
+                program: format!("DJ_Bus_Drive_Recorder v{}", env!("CARGO_PKG_VERSION")),
+                interval: config.refresh_interval,
+                source_sheet: config.source_sheet,
+                rules: config.rules.iter().cloned().collect::<HashMap<_, _>>(),
+            },
+            Box::new(|| Local::now().naive_local()),
+            Box::new(move |u| {
+                // 창이 닫힌 뒤의 알림은 버린다
+                let _ = tx.send(u);
+                repaint.request_repaint();
+            }),
+        );
+        let (commands, rx) = mpsc::channel();
+        let worker = Some(session.spawn(rx));
+        // 키가 없으면 조회하지 않는다: 노선마다 실패 경고만 쌓인다. 키를 넣으면 그때 조회 (D087)
+        if keys.main.is_empty() {
+            log.push(
+                Local::now().time(),
+                "인증키가 없습니다. [설정] → [인증키 입력]에서 등록하세요.",
+            );
+        } else {
+            log.push(
+                Local::now().time(),
+                &format!("{CORP_NAME} 노선목록 조회 중..."),
+            );
+            let _ = commands.send(Command::LoadRoutes(config.selected.clone()));
+        }
+        Self {
+            ctx,
+            config_path,
+            config,
+            commands,
+            updates,
+            worker,
+            log,
+            log_open: true,
+            route_list: Vec::new(),
+            route_types: HashMap::new(),
+            routes_open: true,
+            ready: false,
+            live: None,
+            map_route: None,
+            maps: HashMap::new(),
+            pinned: None,
+            icons: None,
+            tick: Instant::now(),
+            departs: Vec::new(),
+            arrives: Vec::new(),
+            stored: !keys.main.is_empty(),
+            keys,
+            key_dialog: None,
+            vault: mpsc::channel(),
+            notice: notice.map(str::to_owned),
+            interval_dialog: None,
+            schedule_dialog: None,
+            rules_dialog: None,
+            confirm: None,
+            start_at: None,
+            stop_at: None,
+            refreshed: None,
+            records_w: RECORDS_W,
+            autostart,
+            awake: None,
+            quitting: false,
+            help: None,
+            kogl: None,
+            licenses,
+            adding: None,
+            diag,
+        }
+    }
+
+    fn send(&self, cmd: Command) {
+        // 작업 스레드가 끝났으면(창 닫는 중) 보낼 곳이 없다
+        let _ = self.commands.send(cmd);
+    }
+
+    fn save_config(&self) {
+        self.send(Command::SaveConfig(
+            self.config_path.clone(),
+            Box::new(self.config.clone()),
+        ));
+    }
+
+    fn note(&mut self, text: &str) {
+        self.log.push(Local::now().time(), text);
+    }
+
+    /// 노선 준비 끝 (원본 【6-20】 `_init_route_map_panels`)
+    fn routes_ready(
+        &mut self,
+        list: Vec<(String, String)>,
+        selected: Vec<(String, String)>,
+        types: HashMap<String, String>,
+    ) {
+        self.route_list = list;
+        self.route_types = types;
+        // 원본: 목록에 없는 선택 노선은 빼고 저장
+        self.config.selected = selected;
+        self.save_config();
+        let selected = &self.config.selected;
+        self.maps
+            .retain(|name, _| selected.iter().any(|(_, n)| n == name));
+        self.ready = true;
+        if self
+            .map_route
+            .as_ref()
+            .is_none_or(|m| !self.config.selected.iter().any(|(_, n)| n == m))
+        {
+            self.map_route = self.config.selected.first().map(|(_, n)| n.clone());
+        }
+        self.auto_start();
+        if let Some(line) = self.diag.as_mut().and_then(Diag::routes_ready) {
+            self.note(&line);
+        }
+    }
+
+    fn handle_updates(&mut self) {
+        while let Ok(update) = self.updates.try_recv() {
+            self.log.update(Local::now().time(), &update);
+            if let Update::KeysChecked { main, back } = &update {
+                self.keys_checked(main, back.as_ref());
+            }
+            match update {
+                Update::RoutesReady {
+                    list,
+                    selected,
+                    types,
+                } => self.routes_ready(list, selected, types),
+                Update::Judge(Event::RouteLoaded(r)) => {
+                    // 노선 목록 체크로 하나 더한 노선 (노선 준비 중의 노선 정보는 RoutesReady가 끝을 알린다)
+                    if self.adding.as_ref() == Some(&r.id) {
+                        self.adding = None;
+                        self.ready = true;
+                        self.map_route = Some(r.name.clone());
+                    }
+                    self.maps.insert(r.name.clone(), RouteMap::new(*r));
+                }
+                Update::Judge(Event::Map {
+                    route,
+                    speeds,
+                    buses,
+                }) => {
+                    if let Some(map) = self.maps.get_mut(&route) {
+                        map.update(speeds, buses);
+                    }
+                }
+                Update::Judge(Event::MapCleared { route }) => {
+                    if let Some(map) = self.maps.get_mut(&route) {
+                        map.clear();
+                    }
+                }
+                Update::Judge(Event::Record { record, status }) => {
+                    let row = Row {
+                        time: record.time,
+                        route: record.route,
+                        car: record.car,
+                        status,
+                    };
+                    if record.kind == "운행시작" {
+                        self.departs.push(row);
+                    } else {
+                        self.arrives.push(row);
+                    }
+                }
+                Update::Started { path, .. } => {
+                    self.live = Some(path);
+                    self.refreshed = None;
+                    self.tick = Instant::now();
+                    self.keep_awake();
+                }
+                Update::Stopped => {
+                    self.live = None;
+                    self.stop_at = None;
+                    self.refreshed = None;
+                    self.awake = None;
+                }
+                Update::Refreshed { at, next } => self.refreshed = Some((at, next)),
+                Update::NotReady => {
+                    self.notice = Some("노선 정보 초기화가 완료되지 않았습니다.".into());
+                }
+                Update::NoRoutes => {
+                    self.notice = Some(
+                        "선택된 노선이 없습니다. 왼쪽 노선 목록에서 노선을 체크하세요.".into(),
+                    );
+                }
+                Update::StartFailed(e) => self.notice = Some(format!("엑셀 파일 생성 실패: {e}")),
+                Update::ScheduleReached { start, applied } => {
+                    if start {
+                        self.start_at = None;
+                        // 원본: 예약 시각에 이전 기록을 지우고 시작
+                        if applied {
+                            self.clear_records();
+                        }
+                    } else {
+                        self.stop_at = None;
+                    }
+                }
+                Update::ApiStats { today, yesterday } => {
+                    if let Some(Help::Api(stats)) = &mut self.help {
+                        *stats = Some((today, yesterday));
+                    }
+                }
+                // 영업일이 바뀌면 경로 표시·[파일열기]·[폴더열기]도 새 실시간 파일로 (원본 【6-8】)
+                Update::Completed { live, .. } => self.live = Some(live),
+                Update::Judge(_)
+                | Update::SaveFailed(_)
+                | Update::CompleteFailed(_)
+                | Update::Woke { .. }
+                | Update::ConfigFailed(_)
+                | Update::KeysChecked { .. } => {}
+            }
+        }
+    }
+
+    /// 인증키 확인 결과 (원본 `_on_verified`). 통과하면 보관소에 쓰는 스레드를 띄운다.
+    fn keys_checked(&mut self, main: &KeyCheck, back: Option<&KeyCheck>) {
+        // 창을 닫았으면 버린다 (원본 `if not dlg.isVisible()`)
+        let Some(dialog) = self.key_dialog.as_mut().filter(|d| d.checking()) else {
+            return;
+        };
+        match keys::verdict(main, back) {
+            Verdict::Refuse(message) => dialog.refuse(message),
+            Verdict::Accept { limited } => {
+                dialog.saving();
+                let keys = dialog.keys();
+                self.in_background(move || {
+                    let result = keys::save(&keys::Os, &keys);
+                    Vault::Saved {
+                        keys,
+                        limited,
+                        result,
+                    }
+                });
+            }
+        }
+    }
+
+    /// OS 보관소 조작을 화면 스레드 밖에서 (macOS 키체인은 허용 창을 띄울 수 있다)
+    fn in_background(&self, job: impl FnOnce() -> Vault + Send + 'static) {
+        let tx = self.vault.0.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+            ctx.request_repaint();
+        });
+    }
+
+    fn handle_vault(&mut self) {
+        while let Ok(done) = self.vault.1.try_recv() {
+            match done {
+                Vault::Saved {
+                    keys,
+                    limited,
+                    result,
+                } => {
+                    // 보조 키만 실패해도 메인 키는 보관소에 있으니 [삭제]를 보인다
+                    self.stored = result != Err(keys::SAVE_FAILED);
+                    self.notice = result.err().map(str::to_owned);
+                    let back = if keys.back.is_empty() {
+                        "없음"
+                    } else {
+                        "설정됨"
+                    };
+                    self.use_keys(keys);
+                    self.note(&format!("인증키 등록 완료 (메인: 설정됨, 보조: {back})"));
+                    // 새 키로 노선을 다시 조회 (기록 중이 아닐 때만, 원본 【6-18】)
+                    if !self.recording() {
+                        self.ready = false;
+                        self.note(&format!("{CORP_NAME} 노선목록 조회 중..."));
+                        self.send(Command::LoadRoutes(self.config.selected.clone()));
+                    }
+                    if limited {
+                        self.note("[경고] 일부 키가 한도초과 상태입니다 (유효)");
+                    }
+                }
+                Vault::Deleted(result) => {
+                    self.stored = result.is_err();
+                    self.notice = result.err().map(str::to_owned);
+                    self.use_keys(Keys::default());
+                    self.note("인증키 삭제 완료");
+                }
+            }
+            self.key_dialog = None;
+        }
+    }
+
+    fn use_keys(&mut self, keys: Keys) {
+        self.send(Command::SetKeys {
+            main: keys.main.clone(),
+            back: keys.back.clone(),
+        });
+        self.keys = keys;
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(dialog) = &mut self.key_dialog {
+            match dialog.show(ctx) {
+                KeyAction::None => {}
+                KeyAction::Check => {
+                    let Keys { main, back } = dialog.keys();
+                    self.send(Command::CheckKeys { main, back });
+                }
+                KeyAction::Delete => self.in_background(|| Vault::Deleted(keys::delete(&keys::Os))),
+                KeyAction::Close => self.key_dialog = None,
+            }
+        }
+        if let Some(dialog) = &mut self.interval_dialog {
+            match dialog.show(ctx) {
+                Outcome::Open => {}
+                Outcome::Ok(v) => {
+                    self.interval_dialog = None;
+                    self.config.refresh_interval = v;
+                    self.send(Command::SetInterval(v));
+                    self.save_config();
+                    self.note(&format!("갱신주기가 {v}초로 변경되었습니다."));
+                }
+                Outcome::Close => self.interval_dialog = None,
+            }
+        }
+        if let Some(dialog) = &mut self.schedule_dialog {
+            let start = dialog.start();
+            match dialog.show(ctx) {
+                Outcome::Open => {}
+                Outcome::Ok(at) => {
+                    self.schedule_dialog = None;
+                    if start && self.has_records() {
+                        self.confirm = Some(Confirm::ScheduleOver(at));
+                    } else {
+                        self.schedule(start, at);
+                    }
+                }
+                Outcome::Close => self.schedule_dialog = None,
+            }
+        }
+        if let Some(dialog) = &mut self.rules_dialog {
+            match dialog.show(ctx) {
+                Outcome::Open => {}
+                Outcome::Ok(rows) => {
+                    self.rules_dialog = None;
+                    self.save_rules(rows);
+                }
+                Outcome::Close => self.rules_dialog = None,
+            }
+        }
+        if let Some(asked) = &self.confirm {
+            let (title, text) = asked.text();
+            if let Some(yes) = dialogs::confirm(ctx, title, text)
+                && let Some(asked) = self.confirm.take()
+                && yes
+            {
+                self.confirmed(asked, ctx);
+            }
+        }
+        self.help_dialog(ctx);
+        if let Some(text) = &self.notice {
+            let response = dialogs::modal(ctx, "notice").show(ctx, |ui| {
+                ui.set_max_width(420.0 * text_k(ui));
+                let close = dialogs::title_bar(ui, "알림");
+                ui.label(text);
+                ui.add(dialogs::keyed("확인", "Enter")).clicked() || dialogs::enter(ui) || close
+            });
+            if response.inner || dialogs::cancelled(&response) {
+                self.notice = None;
+            }
+        }
+    }
+
+    fn help_dialog(&mut self, ctx: &egui::Context) {
+        let open = match &self.help {
+            None => return,
+            Some(Help::Shortcuts) => {
+                let keys = [
+                    (ctx.format_shortcut(&RECORD_KEY), "기록 시작 / 기록 중지"),
+                    (
+                        ctx.format_shortcut(&FOLDER_KEY),
+                        "기록 중인 파일의 폴더 열기",
+                    ),
+                ];
+                dialogs::shortcuts(ctx, &keys)
+            }
+            Some(Help::Api(stats)) => dialogs::api_status(ctx, stats.as_ref()),
+            Some(Help::Info) => {
+                if self.kogl.is_none()
+                    && let Ok(png) = eframe::icon_data::from_png_bytes(images::KOGL)
+                {
+                    let size = [png.width as usize, png.height as usize];
+                    let image = egui::ColorImage::from_rgba_unmultiplied(size, &png.rgba);
+                    self.kogl = Some(ctx.load_texture("kogl", image, egui::TextureOptions::LINEAR));
+                }
+                let mut open = true;
+                if dialogs::program_info(ctx, self.kogl.as_ref(), &mut open) {
+                    self.open_dir(&self.licenses.clone());
+                }
+                open
+            }
+        };
+        if !open {
+            self.help = None;
+        }
+    }
+
+    /// 폴더를 연다 (원본 `_open_licenses_dir`: 없으면 아무것도 안 함, 여기선 로그 한 줄)
+    fn open_dir(&mut self, dir: &Path) {
+        if !dir.is_dir() {
+            self.note(&format!("[경고] 폴더가 없습니다: {}", dir.display()));
+            return;
+        }
+        let opener = if cfg!(windows) {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        if let Err(e) = Process::new(opener).arg(dir).spawn() {
+            self.note(&format!("[경고] 폴더 열기 실패: {e}"));
+        }
+    }
+
+    /// 확인 창에서 [예]
+    fn confirmed(&mut self, asked: Confirm, ctx: &egui::Context) {
+        match asked {
+            Confirm::CancelSchedule => {
+                self.start_at = None;
+                self.send(Command::ScheduleStart(None));
+                self.note("[예약] 예약이 취소되고 기록을 시작합니다.");
+                self.start_record();
+            }
+            Confirm::PreviousRecords => {
+                self.clear_records();
+                self.send(Command::Start);
+            }
+            Confirm::StopScheduled => {
+                self.note("[예약] 중지 예약이 취소되고 기록을 중지합니다.");
+                self.send(Command::Stop);
+            }
+            Confirm::Stop => {
+                self.note("■ 기록을 중지합니다.");
+                self.send(Command::Stop);
+            }
+            Confirm::ScheduleOver(at) => self.schedule(true, at),
+            Confirm::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn has_records(&self) -> bool {
+        !self.departs.is_empty() || !self.arrives.is_empty()
+    }
+
+    /// 원본 【6-30】
+    fn clear_records(&mut self) {
+        self.departs.clear();
+        self.arrives.clear();
+    }
+
+    /// 이전 기록이 있으면 묻고 시작 (원본 【6-24】 ②③)
+    fn start_record(&mut self) {
+        if self.has_records() {
+            self.confirm = Some(Confirm::PreviousRecords);
+        } else {
+            self.send(Command::Start);
+        }
+    }
+
+    /// 예약 등록 (원본 【6-44】【6-46】 `ok` 뒤)
+    fn schedule(&mut self, start: bool, at: NaiveDateTime) {
+        let ts = at.format("%Y-%m-%d %H:%M");
+        if start {
+            self.start_at = Some(at);
+            self.send(Command::ScheduleStart(Some(at)));
+            self.note(&format!(
+                "[예약] 기록 예약 완료 — {ts} 에 자동으로 기록을 시작합니다."
+            ));
+        } else {
+            self.stop_at = Some(at);
+            self.send(Command::ScheduleStop(Some(at)));
+            self.note(&format!(
+                "[예약] 중지 예약 완료 — {ts} 에 자동으로 기록을 중지합니다."
+            ));
+        }
+    }
+
+    /// [예약 기록 시작] 메뉴 4가지 (원본 【6-43】)
+    fn schedule_menu(&mut self) {
+        if self.start_at.take().is_some() {
+            self.send(Command::ScheduleStart(None));
+            self.note("[예약] 시작 예약이 취소되었습니다.");
+        } else if self.recording() && self.stop_at.take().is_some() {
+            self.send(Command::ScheduleStop(None));
+            self.note("[예약] 중지 예약이 취소되었습니다.");
+        } else {
+            let start = !self.recording();
+            self.schedule_dialog = Some(ScheduleDialog::new(start, Local::now().naive_local()));
+        }
+    }
+
+    /// [운행 횟수 · 교대 설정] 저장 (원본 【6-20-4】): 운행 횟수 0인 노선은 규칙을 지운다
+    fn save_rules(&mut self, rows: Vec<(String, usize, usize)>) {
+        for (name, trips, shift) in rows {
+            let at = self.config.rules.iter().position(|(n, _)| *n == name);
+            match (at, trips) {
+                (Some(i), 0) => {
+                    self.config.rules.remove(i);
+                }
+                (Some(i), _) => self.config.rules[i].1 = (trips, shift),
+                (None, 0) => {}
+                (None, _) => self.config.rules.push((name, (trips, shift))),
+            }
+        }
+        self.send(Command::SetRules(
+            self.config.rules.iter().cloned().collect(),
+        ));
+        self.save_config();
+        self.note("운행 횟수 · 교대 설정을 저장했습니다.");
+    }
+
+    /// 실행 시 자동 기록 시작 (원본 【6-28】): 첫 노선 준비 뒤 한 번, 키가 있을 때만
+    fn auto_start(&mut self) {
+        if !std::mem::take(&mut self.autostart) || !self.has_key() {
+            return;
+        }
+        if self.config.selected.is_empty() {
+            self.note("[경고] [옵션] 자동 기록시작 생략 — 선택된 노선이 없습니다.");
+            return;
+        }
+        self.note("▶ [옵션] 실행 시 자동 기록 시작 — 자동으로 기록을 시작합니다.");
+        self.send(Command::Start);
+    }
+
+    /// 기록 중 절전 방지 (D044): 화면은 꺼져도 되고 유휴 절전만 막는다.
+    /// Windows는 부른 스레드에 걸리므로 화면 스레드에서 걸고 푼다.
+    fn keep_awake(&mut self) {
+        match keepawake::Builder::default()
+            .idle(true)
+            .reason("버스 운행 기록 중")
+            .app_name("DJ_Bus_Drive_Recorder")
+            .app_reverse_domain("kr.daejin.bus-recorder")
+            .create()
+        {
+            Ok(awake) => {
+                self.awake = Some(awake);
+                // 그 순간의 일이 아니라 늘 해당하는 안내라 시각 없이 (D090)
+                self.log.push_plain(SLEEP_NOTE);
+            }
+            Err(e) => self.note(&format!(
+                "[경고] 절전 방지를 걸지 못했습니다: {e} — 기록이 끝날 때까지 PC 절전 설정을 \"안 함\"으로 두세요."
+            )),
+        }
+    }
+
+    /// [기록 시작]/[기록 중지] (원본 【6-24】【6-31】)
+    fn toggle_record(&mut self) {
+        self.confirm = Some(if self.recording() {
+            if self.stop_at.is_some() {
+                Confirm::StopScheduled
+            } else {
+                Confirm::Stop
+            }
+        } else if self.start_at.is_some() {
+            Confirm::CancelSchedule
+        } else {
+            self.start_record();
+            return;
+        });
+    }
+
+    /// 노선 목록 체크 (원본 【6-20-3】)
+    fn check_route(&mut self, id: &str, name: &str, checked: bool) {
+        let mut chosen: Vec<&str> = self
+            .config
+            .selected
+            .iter()
+            .map(|(i, _)| i.as_str())
+            .collect();
+        if checked {
+            chosen.push(id);
+        } else {
+            chosen.retain(|i| *i != id);
+        }
+        self.config.selected = self
+            .route_list
+            .iter()
+            .filter(|(i, _)| chosen.contains(&i.as_str()))
+            .cloned()
+            .collect();
+        self.save_config();
+        if checked {
+            self.ready = false;
+            self.adding = Some(id.to_owned());
+            self.note(&format!("노선 추가: [{name}] 정보 조회 중..."));
+            self.send(Command::AddRoute {
+                id: id.to_owned(),
+                name: name.to_owned(),
+            });
+        } else {
+            self.send(Command::RemoveRoute(id.to_owned()));
+            if self.map_route.as_deref() == Some(name) {
+                self.map_route = self.config.selected.first().map(|(_, n)| n.clone());
+            }
+            self.note(&format!("노선 제외: [{name}]"));
+        }
+    }
+
+    fn menus(&mut self, ui: &mut Ui) {
+        MenuBar::new().ui(ui, |ui| {
+            ui.menu_button(MENUS[0], |ui| self.record_menu(ui));
+            ui.menu_button(MENUS[1], |ui| self.settings_menu(ui));
+            ui.menu_button(MENUS[2], |ui| {
+                if ui.button(MENU_HELP[0]).clicked() {
+                    self.help = Some(Help::Shortcuts);
+                }
+                if ui.button(MENU_HELP[1]).clicked() {
+                    self.send(Command::ApiStats);
+                    self.help = Some(Help::Api(None));
+                }
+                if ui.button(MENU_HELP[2]).clicked() {
+                    self.help = Some(Help::Info);
+                }
+            });
+            // 원본 메뉴바 오른쪽 정보 줄
+            ui.with_layout(Layout::right_to_left(Align::Center), dialogs::corner);
+        });
+    }
+
+    /// 노선 목록 패널 (D085): 종류별 묶음, 체크 = 기록 대상, 체크한 노선 줄 누름 = 그 노선 지도
+    fn route_panel(&mut self, ui: &mut Ui) {
+        if !self.routes_open {
+            Panel::left("routes_folded")
+                .resizable(false)
+                .exact_size(FOLDED_W * text_k(ui))
+                .show(ui, |ui| {
+                    // 펼칠 방향과 무엇이 접혀 있는지 (D096)
+                    if ui
+                        .small_button(RichText::new("▶\n노\n선\n목\n록").small())
+                        .on_hover_text("노선 목록 펼치기")
+                        .clicked()
+                    {
+                        self.routes_open = true;
+                    }
+                });
+            return;
+        }
+        Panel::left("routes")
+            .resizable(false)
+            .exact_size(ROUTES_W * text_k(ui))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong("노선 목록");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // 접힐 방향과 글자 (D096)
+                        if ui
+                            .small_button(RichText::new("◀ 접기").small())
+                            .on_hover_text("노선 목록 접기")
+                            .clicked()
+                        {
+                            self.routes_open = false;
+                        }
+                    });
+                });
+                ui.separator();
+                if self.route_list.is_empty() {
+                    ui.weak(self.no_routes_text());
+                    return;
+                }
+                // 체크 상자만 잠근다: 기록 중에도 지도는 바꿔 본다
+                let unlocked = self.ready && !self.recording();
+                let list = self.route_list.clone();
+                let groups = route_groups(&list, &self.route_types);
+                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    for (label, routes) in groups {
+                        ui.add_space(4.0);
+                        ui.weak(label);
+                        for (id, name) in routes {
+                            self.route_row(ui, id, name, unlocked);
+                        }
+                    }
+                });
+            });
+    }
+
+    /// 노선 한 줄 (D085·D089): 체크한 노선은 속찬 점·굵은 이름, 안 한 노선은 빈 점·흐린 이름,
+    /// 지금 지도로 보는 노선은 줄 전체 배경. 체크 상자·점·이름은 줄 가운데에 맞춘다
+    fn route_row(&mut self, ui: &mut Ui, id: &str, name: &str, unlocked: bool) {
+        let checked = self.config.selected.iter().any(|(i, _)| i == id);
+        let on = checked && self.map_route.as_deref() == Some(name);
+        let h = ui.spacing().interact_size.y;
+        let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), h));
+        // 줄 전체를 먼저 등록해 체크 상자(나중에 등록)가 제 자리의 클릭을 가져간다
+        let row = ui.interact(
+            rect,
+            ui.scope_id().with(("route_row", id)),
+            egui::Sense::click(),
+        );
+        let fill = if on {
+            ui.visuals().selection.bg_fill
+        } else if checked && row.hovered() {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, 4.0, fill);
+        let text = ui.visuals().text_color();
+        let weak = ui.visuals().weak_text_color();
+        ui.allocate_ui_with_layout(rect.size(), Layout::left_to_right(Align::Center), |ui| {
+            let check = ui.add_enabled_ui(unlocked, |ui| tick(ui, checked, "", false));
+            if check.inner.clicked() {
+                self.check_route(id, name, !checked);
+            }
+            let d = DOT * text_k(ui);
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(d, d), egui::Sense::hover());
+            let color = map::route_color(self.route_types.get(id).map_or("", String::as_str));
+            if checked {
+                // 테두리: 노선 색의 대비가 3:1에 못 미쳐도 점이 배경과 갈리게 (D050)
+                ui.painter()
+                    .circle(dot.center(), d / 2.0, color, Stroke::new(1.0, text));
+            } else {
+                ui.painter()
+                    .circle_stroke(dot.center(), d / 2.0 - 0.75, Stroke::new(1.5, color));
+            }
+            let label = if checked {
+                RichText::new(name).strong().color(text)
+            } else {
+                RichText::new(name).color(weak)
+            };
+            ui.add(egui::Label::new(label).selectable(false));
+            if self.recording()
+                && checked
+                && let Some(m) = self.maps.get(name)
+            {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.weak(format!("{}대", m.running()));
+                });
+            }
+        });
+        if !checked {
+            row.on_hover_text("체크하면 기록하고 지도를 볼 수 있습니다");
+        } else if row.clicked() && !on {
+            self.map_route = Some(name.to_owned());
+            self.pinned = None;
+        }
+    }
+
+    /// 체크한 노선이 없을 때 지도 자리: 종류별 노선 카드, 누르면 체크 (D085)
+    fn route_cards(&mut self, ui: &mut Ui) {
+        ui.add_space(ui.available_height() * 0.12);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("기록할 노선을 고르세요").heading().strong());
+            ui.add_space(4.0);
+            ui.label("노선을 누르면 체크되어 기록 대상이 되고 지도가 보입니다.");
+        });
+        ui.add_space(16.0);
+        if self.route_list.is_empty() {
+            ui.vertical_centered(|ui| ui.weak(self.no_routes_text()));
+            return;
+        }
+        let unlocked = self.ready && !self.recording();
+        let list = self.route_list.clone();
+        for (label, routes) in route_groups(&list, &self.route_types) {
+            ui.strong(label);
+            ui.horizontal_wrapped(|ui| {
+                for (id, name) in routes {
+                    let rtype = self.route_types.get(id).map_or("", String::as_str);
+                    let k = text_k(ui);
+                    let card = egui::Button::new(RichText::new(name).size(18.0 * k).strong())
+                        .min_size(egui::vec2(110.0 * k, 48.0 * k))
+                        .stroke(Stroke::new(2.0, map::route_color(rtype)));
+                    if ui.add_enabled(unlocked, card).clicked() {
+                        self.check_route(id, name, true);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        }
+    }
+
+    fn no_routes_text(&self) -> &'static str {
+        if self.ready {
+            "대진여객 노선이 없습니다."
+        } else {
+            "노선목록 조회 중..."
+        }
+    }
+
+    fn record_menu(&mut self, ui: &mut Ui) {
+        let can_start = self.ready && self.has_key();
+        let toggle = if self.recording() {
+            "기록 중지"
+        } else {
+            MENU_RECORD[0]
+        };
+        let shortcut = ui.ctx().format_shortcut(&RECORD_KEY);
+        if ui
+            .add_enabled(
+                self.recording() || can_start,
+                egui::Button::new(toggle).shortcut_text(shortcut),
+            )
+            .clicked()
+        {
+            self.toggle_record();
+        }
+        let ts = |t: NaiveDateTime| t.format("%Y-%m-%d %H:%M").to_string();
+        let schedule = match (self.start_at, self.recording(), self.stop_at) {
+            (Some(t), ..) => format!("예약 취소 ({} 예약됨)", ts(t)),
+            (None, true, Some(t)) => format!("예약 중지 취소 ({} 예약됨)", ts(t)),
+            (None, true, None) => "예약 기록 중지".to_owned(),
+            (None, false, _) => MENU_RECORD[1].to_owned(),
+        };
+        if ui
+            .add_enabled(self.recording() || can_start, egui::Button::new(schedule))
+            .clicked()
+        {
+            self.schedule_menu();
+        }
+        ui.separator();
+        if ui.button(MENU_RECORD[2]).clicked() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    fn settings_menu(&mut self, ui: &mut Ui) {
+        if ui.button(MENU_SETTINGS[0]).clicked() {
+            // 기록 중에는 [삭제]를 숨긴다 (기록하던 키를 없애지 않으려고)
+            let can_delete = self.stored && !self.recording();
+            self.key_dialog = Some(KeyDialog::new(&self.keys, can_delete));
+        }
+        if ui.button(MENU_SETTINGS[1]).clicked() {
+            self.interval_dialog = Some(IntervalDialog::new(self.config.refresh_interval));
+        }
+        // 체크한 노선이 없으면 정할 노선이 없다: 잠근다 (D090)
+        let rules = ui
+            .add_enabled(
+                !self.config.selected.is_empty(),
+                egui::Button::new(MENU_SETTINGS[2]),
+            )
+            .on_disabled_hover_text("왼쪽 노선 목록에서 노선을 먼저 체크하세요");
+        if rules.clicked() {
+            let names: Vec<String> = self
+                .config
+                .selected
+                .iter()
+                .map(|(_, n)| n.clone())
+                .collect();
+            self.rules_dialog = Some(RulesDialog::new(&names, &self.config.rules));
+        }
+        // 테마는 위 설정들과 같은 묶음 (D075)
+        ui.menu_button(MENU_SETTINGS[5], |ui| {
+            for (label, theme) in MENU_THEME {
+                if tick(ui, self.config.theme == theme, label, true).clicked() {
+                    self.config.theme = theme;
+                    ui.ctx().set_theme(theme_preference(theme));
+                    self.save_config();
+                }
+            }
+        });
+        ui.separator();
+        if tick(ui, self.config.source_sheet, MENU_SETTINGS[3], false).clicked() {
+            self.config.source_sheet = !self.config.source_sheet;
+            let on = self.config.source_sheet;
+            self.send(Command::SetSourceSheet(on));
+            self.save_config();
+            let state = if on { "켜짐" } else { "꺼짐" };
+            self.note(&format!("⚙ 엑셀 출처 표시 시트 추가: {state}"));
+        }
+        // 원본: 인증키가 없으면 켤 수 없다
+        let autostart = self.config.autostart && self.has_key();
+        let has_key = self.has_key();
+        let toggled = ui
+            .add_enabled_ui(has_key, |ui| tick(ui, autostart, MENU_SETTINGS[4], false))
+            .inner
+            .clicked();
+        if toggled {
+            let autostart = !autostart;
+            self.config.autostart = autostart;
+            self.save_config();
+            let state = if autostart { "켜짐" } else { "꺼짐" };
+            self.note(&format!("⚙ 실행 시 자동 기록 시작(다음 실행부터): {state}"));
+        }
+    }
+
+    fn log_panel(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("  로그  ").strong());
+            // 상태 줄 (D083·D088): 로그 머리 줄, 경고면 경고색
+            let status = Status {
+                recording: self.recording(),
+                refreshed: self.refreshed,
+                start_at: self.start_at,
+                stop_at: self.stop_at,
+            };
+            let (text, warn) = status.line(Local::now().naive_local());
+            ui.add_space(8.0);
+            if warn {
+                ui.colored_label(ui.visuals().warn_fg_color, text);
+            } else {
+                ui.label(text);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // 접힐·펼칠 방향과 글자 (D096)
+                let fold = if self.log_open {
+                    "▼ 접기"
+                } else {
+                    "▲ 펼치기"
+                };
+                if ui.small_button(RichText::new(fold).small()).clicked() {
+                    self.log_open = !self.log_open;
+                }
+                if let Some(path) = self.live.clone() {
+                    ui.add_space(8.0);
+                    if ui.small_button("폴더열기").clicked() {
+                        self.open(&path, true);
+                    }
+                    if ui.small_button("파일열기").clicked() {
+                        self.open(&path, false);
+                    }
+                    // 머리말과 경로를 한 라벨로: 좁으면 함께 줄여 왼쪽 상태 글과 겹치지 않는다
+                    let text = format!("현재 기록 중인 파일 : {}", path.display());
+                    ui.add(egui::Label::new(text).truncate());
+                }
+            });
+        });
+        if self.log_open {
+            log_lines(ui, &self.log.lines().collect::<Vec<_>>());
+        }
+    }
+
+    /// [파일열기]·[폴더열기] (원본 【6-4】【6-5】). 폴더는 파일이 선택된 채로 연다.
+    fn open(&mut self, path: &Path, folder: bool) {
+        let result = if cfg!(windows) {
+            let mut p = Process::new("explorer");
+            if folder {
+                p.arg("/select,");
+            }
+            p.arg(path).spawn()
+        } else if cfg!(target_os = "macos") {
+            let mut p = Process::new("open");
+            if folder {
+                p.arg("-R");
+            }
+            p.arg(path).spawn()
+        } else {
+            let target = if folder {
+                path.parent().unwrap_or(path)
+            } else {
+                path
+            };
+            Process::new("xdg-open").arg(target).spawn()
+        };
+        if let Err(e) = result {
+            let what = if folder { "폴더" } else { "파일" };
+            self.note(&format!("[경고] {what} 열기 실패: {e}"));
+        }
+    }
+}
+
+/// 표 한 줄 (D073): 머리글은 바탕색·아래 선, 몸통은 `stripe`면 바탕색. 열 사이에 얇은 선.
+/// 칸은 `widths` 폭 그대로(넘는 글자는 잘림) 가운데 맞춤, `widths`보다 많은 칸은 남은 폭에 왼쪽 맞춤
+pub fn table_row(
+    ui: &mut Ui,
+    h: f32,
+    widths: &[f32],
+    texts: Vec<RichText>,
+    header: bool,
+    stripe: bool,
+) {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
+    let painter = ui.painter();
+    let line = ui.visuals().widgets.noninteractive.bg_stroke;
+    if header || stripe {
+        painter.rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
+    }
+    let color = ui.visuals().text_color();
+    let last = texts.len().saturating_sub(1);
+    let mut x = rect.left();
+    for (i, text) in texts.into_iter().enumerate() {
+        let fixed = widths.get(i).copied();
+        let w = fixed.unwrap_or(rect.right() - x).max(0.0);
+        let cell = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w, h));
+        let galley = egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            (w - 8.0).max(0.0),
+            egui::FontSelection::Default,
+        );
+        let at = if fixed.is_some() {
+            cell.center() - galley.size() / 2.0
+        } else {
+            egui::pos2(cell.left() + 4.0, cell.center().y - galley.size().y / 2.0)
+        };
+        painter.galley(at, galley, color);
+        x += w;
+        if i < last {
+            painter.vline(x, rect.y_range(), line);
+        }
+    }
+    if header {
+        painter.hline(rect.x_range(), rect.bottom(), line);
+    }
+}
+
+/// Windows 11식 체크 상자(`round`면 라디오 단추): 꺼지면 흐린 테두리, 켜지면 강조색 채움에 흰 표시 (D075).
+/// egui 메뉴는 상자 테두리를 지워 꺼진 상자가 안 보이므로 직접 그린다. 누르면 `clicked()`
+pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
+    let box_w = ui.spacing().icon_width;
+    let gap = ui.spacing().icon_spacing;
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Button,
+    );
+    let h = galley.size().y.max(ui.spacing().interact_size.y);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(box_w + gap + galley.size().x, h),
+        egui::Sense::click(),
+    );
+    let role = if round {
+        egui::Role::RadioButton
+    } else {
+        egui::Role::CheckBox
+    };
+    response.widget_info(|| egui::WidgetInfo::selected(role, ui.is_enabled(), on, text));
+    let visuals = ui.visuals();
+    let c = theme::derive(
+        if visuals.dark_mode {
+            &System::DARK
+        } else {
+            &System::LIGHT
+        },
+        false,
+    );
+    let rgb = |c: theme::Rgb| Color32::from_rgb(c.r, c.g, c.b);
+    let dim = |color: Color32| {
+        if ui.is_enabled() {
+            color
+        } else {
+            color.gamma_multiply(0.45)
+        }
+    };
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + box_w / 2.0, rect.center().y),
+        egui::Vec2::splat(box_w),
+    )
+    .round_to_pixels(ui.pixels_per_point());
+    let painter = ui.painter();
+    let border = if response.hovered() {
+        visuals.text_color()
+    } else {
+        rgb(c.muted)
+    };
+    match (round, on) {
+        (false, false) => {
+            painter.rect_stroke(
+                icon,
+                3.0,
+                Stroke::new(1.0, dim(border)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        (false, true) => {
+            painter.rect_filled(icon, 3.0, dim(rgb(c.accent)));
+            let at = |x: f32, y: f32| icon.min + egui::vec2(x, y) * box_w;
+            let mark = [at(0.22, 0.52), at(0.42, 0.71), at(0.78, 0.3)];
+            painter.line(mark.to_vec(), Stroke::new(1.8, dim(rgb(c.on_accent))));
+        }
+        (true, false) => {
+            painter.circle_stroke(
+                icon.center(),
+                box_w / 2.0 - 0.5,
+                Stroke::new(1.0, dim(border)),
+            );
+        }
+        (true, true) => {
+            painter.circle_filled(icon.center(), box_w / 2.0, dim(rgb(c.accent)));
+            painter.circle_filled(icon.center(), box_w / 5.0, dim(rgb(c.on_accent)));
+        }
+    }
+    let text_color = if ui.is_enabled() {
+        visuals.text_color()
+    } else {
+        visuals.weak_text_color()
+    };
+    let at = egui::pos2(
+        rect.left() + box_w + gap,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(at, galley, text_color);
+    response
+}
+
+/// 기록 표: 굵은 제목, 머리글 줄, 줄무늬 행. 글자는 가장 작은 크기 (D073)
+/// 기록 표 폭: 고른 폭, 단 지도 몫을 남기고 최소 폭은 지킨다 (D088)
+/// 노선 목록 묶음 (D085): 간선·지선·마을 … 순, 종류를 모르면 기타로 맨 뒤. 묶음 안은 노선 목록 순서
+fn route_groups<'a>(
+    list: &'a [(String, String)],
+    types: &HashMap<String, String>,
+) -> Vec<(&'static str, Vec<&'a (String, String)>)> {
+    const ORDER: [&str; 10] = ["3", "4", "2", "5", "6", "1", "8", "7", "0", "9"];
+    let rank = |id: &str| {
+        types
+            .get(id)
+            .and_then(|t| ORDER.iter().position(|o| o == t))
+            .unwrap_or(ORDER.len())
+    };
+    let mut groups: Vec<(usize, Vec<&(String, String)>)> = Vec::new();
+    for route in list {
+        let r = rank(&route.0);
+        match groups.iter_mut().find(|(g, _)| *g == r) {
+            Some((_, routes)) => routes.push(route),
+            None => groups.push((r, vec![route])),
+        }
+    }
+    groups.sort_by_key(|(r, _)| *r);
+    groups
+        .into_iter()
+        .map(|(r, routes)| (ORDER.get(r).map_or("기타", |t| map::type_label(t)), routes))
+        .collect()
+}
+
+fn records_width(wanted: f32, available: f32) -> f32 {
+    wanted.min(available - CENTER_MIN).max(RECORDS_MIN)
+}
+
+/// 로그 `n`줄의 높이 (줄 사이 간격 포함)
+fn log_rows_height(ui: &Ui, n: usize) -> f32 {
+    #[expect(clippy::cast_precision_loss, reason = "줄 수는 한 자리")]
+    let n = n as f32;
+    (ui.text_style_height(&TextStyle::Small) + ui.spacing().item_spacing.y) * n
+}
+
+/// 펼친 로그 패널의 최소 높이: 머리 줄 + 로그 [`LOG_MIN_LINES`]줄 + 아래 여백 + 테두리 (D097)
+fn log_min_height(ui: &Ui) -> f32 {
+    let margin = egui::Frame::side_top_panel(ui.style())
+        .total_margin()
+        .sum()
+        .y;
+    ui.spacing().interact_size.y
+        + ui.spacing().item_spacing.y
+        + log_rows_height(ui, LOG_MIN_LINES)
+        + LOG_BOTTOM
+        + margin
+}
+
+/// 로그 패널의 최대 높이: 남은 높이에서 지도 몫 최소 높이를 뺀 만큼 (D098)
+fn log_max_height(ui: &Ui) -> f32 {
+    let margin = egui::Frame::central_panel(ui.style())
+        .total_margin()
+        .sum()
+        .y;
+    ui.available_height() - margin - map::min_height(ui)
+}
+
+/// 로그 줄. 다른 화면과 같은 글꼴, 마지막 줄이 창 아래 가장자리에 붙지 않게 아래 여백 (D091).
+fn log_lines(ui: &mut Ui, lines: &[&str]) {
+    let row = ui.text_style_height(&TextStyle::Small);
+    ScrollArea::vertical()
+        .auto_shrink(false)
+        .min_scrolled_height(log_rows_height(ui, LOG_MIN_LINES))
+        .max_height(ui.available_height() - LOG_BOTTOM)
+        .stick_to_bottom(true)
+        .show_rows(ui, row, lines.len(), |ui, range| {
+            for line in &lines[range] {
+                ui.label(RichText::new(*line).small());
+            }
+        });
+    // 여백까지 내용으로 잡는다: 내용이 패널보다 작으면 egui가 줄어든 높이를 저장해
+    // 끌어 놓은 높이가 스크롤 최소 높이까지 되돌아간다
+    ui.expand_to_include_rect(ui.max_rect());
+}
+
+/// 기록 표 패널 (D088). egui는 지난 화면의 폭을 기억해 창을 줄였다 키우면 작은 폭에 머문다:
+/// 고른 폭(`wanted`)을 따로 두고 매번 그 폭으로 되돌린다. 사용자가 끌어 바꾸면 그 폭이 고른 폭. 보인 폭을 돌려준다
+fn records_panel(ui: &mut Ui, wanted: &mut f32, add: impl FnOnce(&mut Ui)) -> f32 {
+    let width = records_width(*wanted, ui.available_width());
+    // egui `Panel`이 폭을 기억하는 자리 (부모 범위 ID + 패널 이름)
+    let id = ui.scope_id().with_salt(egui::IdSalt::new("records"));
+    let outer_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 0.0));
+    ui.data_mut(|d| d.insert_persisted(id, egui::PanelState { outer_rect }));
+    let shown = Panel::right("records")
+        .resizable(true)
+        .min_size(RECORDS_MIN)
+        .show(ui, add)
+        .response
+        .rect
+        .width();
+    if (shown - width).abs() > 0.5 {
+        *wanted = shown;
+    }
+    shown
+}
+
+/// 인증키가 없을 때 지도 자리 (D087). [인증키 입력]을 누르면 true
+fn no_key_card(ui: &mut Ui) -> bool {
+    ui.add_space(ui.available_height() * 0.25);
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new("인증키를 등록하세요").heading().strong());
+        ui.add_space(6.0);
+        ui.label(
+            "서울시 버스 API 인증키(공공데이터포털)가 있어야 노선을 불러오고 기록할 수 있습니다.",
+        );
+        ui.label("등록하면 노선목록을 바로 불러옵니다.");
+        ui.add_space(12.0);
+        ui.button("인증키 입력").clicked()
+    })
+    .inner
+}
+
+fn record_table(ui: &mut Ui, id: &str, title: &str, rows: &[Row]) {
+    ui.strong(title);
+    ui.scope(|ui| {
+        ui.style_mut().override_text_style = Some(TextStyle::Small);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let row_h = ui.text_style_height(&TextStyle::Small) + 6.0;
+        let k = text_k(ui);
+        let widths = [130.0 * k, 72.0 * k, 86.0 * k];
+        let head = ["시각", "노선", "차량번호", "상태"].map(|t| RichText::new(t).strong());
+        table_row(ui, row_h, &widths, head.to_vec(), true, false);
+        if rows.is_empty() {
+            ui.add_space(8.0);
+            ui.weak("기록을 시작하면 여기에 쌓입니다.");
+            // 차 있을 때처럼 제 몫(위 표는 절반)을 차지한다
+            ui.allocate_space(ui.available_size());
+            return;
+        }
+        ScrollArea::vertical()
+            .id_salt(id)
+            .auto_shrink(false)
+            .stick_to_bottom(true)
+            .show_rows(ui, row_h, rows.len(), |ui, range| {
+                for i in range {
+                    let r = &rows[i];
+                    let texts = [&r.time, &r.route, &r.car, &r.status].map(RichText::new);
+                    table_row(ui, row_h, &widths, texts.to_vec(), false, i % 2 == 1);
+                }
+            });
+    });
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if let Some(line) = self
+            .diag
+            .as_mut()
+            .and_then(|d| d.frame(frame.info().cpu_usage))
+        {
+            self.note(&line);
+        }
+        self.handle_updates();
+        self.handle_vault();
+        // 창 닫기는 묻고 닫는다 (원본 【6-51】)
+        if ui.input(|i| i.viewport().close_requested()) && !self.quitting {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm = Some(Confirm::Quit);
+        }
+        if ui.input_mut(|i| i.consume_shortcut(&RECORD_KEY))
+            && (self.recording() || (self.ready && self.has_key()))
+        {
+            self.toggle_record();
+        }
+        if ui.input_mut(|i| i.consume_shortcut(&FOLDER_KEY))
+            && let Some(path) = self.live.clone()
+        {
+            self.open(&path, true);
+        }
+        // 메뉴바는 한 단계 올린 바탕으로 본문과 가른다 (D073)
+        let menu_frame = egui::Frame::side_top_panel(ui.style()).fill(ui.visuals().faint_bg_color);
+        Panel::top("menu")
+            .frame(menu_frame)
+            .show(ui, |ui| self.menus(ui));
+        let log = Panel::bottom(if self.log_open { "log" } else { "log_folded" })
+            .resizable(self.log_open)
+            .default_size(154.0)
+            .min_size(if self.log_open {
+                log_min_height(ui)
+            } else {
+                0.0
+            })
+            .max_size(log_max_height(ui));
+        log.show(ui, |ui| self.log_panel(ui));
+        if self.has_key() {
+            self.route_panel(ui);
+        }
+        let (departs, arrives) = (&self.departs, &self.arrives);
+        records_panel(ui, &mut self.records_w, |ui| {
+            let half = (ui.available_height() / 2.0).max(60.0);
+            ui.allocate_ui(egui::vec2(ui.available_width(), half), |ui| {
+                record_table(ui, "departs", "운행 출발 시각 기록", departs);
+            });
+            record_table(ui, "arrives", "운행 종료 시각 기록", arrives);
+        });
+        // 원본 【4-16】: 기록 중 1초마다 남은 시간을 줄인다 (중지하면 멈춤)
+        if self.recording() {
+            while self.tick.elapsed() >= Duration::from_secs(1) {
+                self.tick += Duration::from_secs(1);
+                self.maps.values_mut().for_each(RouteMap::tick);
+            }
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs(1).saturating_sub(self.tick.elapsed()));
+        }
+        CentralPanel::default().show(ui, |ui| {
+            if !self.has_key() {
+                if no_key_card(ui) {
+                    self.key_dialog = Some(KeyDialog::new(&self.keys, false));
+                }
+                return;
+            }
+            if self.config.selected.is_empty() {
+                self.route_cards(ui);
+                return;
+            }
+            // 머리 줄: 노선 제목 한 줄 (D085)
+            ui.horizontal(|ui| {
+                let shown = self.map_route.as_ref().and_then(|n| self.maps.get(n));
+                if let Some(route) = shown {
+                    map::header(ui, route);
+                }
+            });
+            ui.separator();
+            let Some(name) = &self.map_route else {
+                return;
+            };
+            if let Some(route) = self.maps.get(name) {
+                let icons = self.icons.get_or_insert_with(|| Icons::load(ui.ctx()));
+                map::show(ui, route, icons, &mut self.pinned);
+            } else {
+                ui.add_space(100.0);
+                ui.weak("노선 데이터 로딩 중...");
+            }
+        });
+        let ctx = self.ctx.clone();
+        self.dialogs(&ctx);
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
+    /// 원본 【6-51】: 마지막 저장, 분석이 끝나기를 기다린다.
+    fn on_exit(&mut self) {
+        self.send(Command::Quit);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+/// Arche 라이트·다크 색 (D020: 고대비는 따르지 않음, 강조색은 Windows 기본 파랑)
+fn arche_visuals(theme: egui::Theme) -> egui::Visuals {
+    let dark = theme == egui::Theme::Dark;
+    let c = theme::derive(if dark { &System::DARK } else { &System::LIGHT }, false);
+    let rgb = |c: theme::Rgb| Color32::from_rgb(c.r, c.g, c.b);
+    let line = |c: theme::Rgb| Stroke::new(1.0, rgb(c));
+    let mut v = theme.default_visuals();
+    v.panel_fill = rgb(c.surface);
+    v.window_fill = rgb(c.surface);
+    v.window_stroke = line(c.line2);
+    v.extreme_bg_color = rgb(c.base);
+    v.text_edit_bg_color = Some(rgb(c.base));
+    v.faint_bg_color = rgb(c.raised);
+    v.weak_text_color = Some(rgb(c.muted));
+    v.hyperlink_color = rgb(c.ext);
+    v.warn_fg_color = rgb(c.warn);
+    v.error_fg_color = rgb(c.danger);
+    v.selection.bg_fill = rgb(c.sel);
+    v.selection.stroke = line(c.on_sel);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = rgb(c.surface);
+    w.noninteractive.weak_bg_fill = rgb(c.surface);
+    w.noninteractive.bg_stroke = line(c.line2);
+    w.noninteractive.fg_stroke = line(c.text);
+    // 버튼 바탕 surface·테두리 muted, 올리면 raised, 누르면 line
+    for (state, fill) in [
+        (&mut w.inactive, c.surface),
+        (&mut w.hovered, c.raised),
+        (&mut w.active, c.line),
+        (&mut w.open, c.raised),
+    ] {
+        state.weak_bg_fill = rgb(fill);
+        state.bg_fill = rgb(fill);
+        state.bg_stroke = line(c.muted);
+        state.fg_stroke = line(c.text);
+        state.corner_radius = CornerRadius::same(dip(theme::INPUT_RADIUS));
+    }
+    v
+}
+
+/// Arche 크기 (버튼 안쪽 여백)
+fn arche_sizes(style: &mut egui::Style) {
+    let (x, y) = (dip(theme::INPUT_PADDING_X), dip(theme::INPUT_PADDING_Y));
+    style.spacing.button_padding = egui::vec2(x.into(), y.into());
+    // 스크롤 영역 위아래 흐림(그라데이션)을 쓰지 않는다 (D073)
+    style.spacing.scroll.fade.strength = 0.0;
+}
+
+/// theme.rs 크기 상수(작은 양수)를 egui 값으로
+fn dip(n: i32) -> u8 {
+    u8::try_from(n).unwrap_or(0)
+}
+
+fn theme_preference(theme: Theme) -> ThemePreference {
+    match theme {
+        Theme::System => ThemePreference::System,
+        Theme::Light => ThemePreference::Light,
+        Theme::Dark => ThemePreference::Dark,
+    }
+}
+
+/// 글자 크기: 모두 [`MIN_TEXT`] 이상 (F11 "9pt 이상")
+/// 글자 크기, `scale`은 OS 텍스트 크기 배율 (D018·D090). 지도 글자는 원 크기를 따르므로 여기 없다
+fn text_styles(scale: f32) -> BTreeMap<TextStyle, FontId> {
+    [
+        (TextStyle::Small, FontId::proportional(MIN_TEXT * scale)),
+        (TextStyle::Body, FontId::proportional(BODY * scale)),
+        (TextStyle::Button, FontId::proportional(BODY * scale)),
+        (TextStyle::Heading, FontId::proportional(18.0 * scale)),
+        (TextStyle::Monospace, FontId::monospace(MIN_TEXT * scale)),
+    ]
+    .into()
+}
+
+/// 글자 크기와 함께 체크 상자·줄 높이도 키운다 (D090)
+fn text_scale(style: &mut egui::Style, scale: f32) {
+    style.text_styles = text_styles(scale);
+    style.spacing.icon_width *= scale;
+    style.spacing.icon_width_inner *= scale;
+    style.spacing.interact_size.y *= scale;
+}
+
+/// 지금 글자 배율: 글자에 맞춰 정한 폭(노선 목록·기록 표·입력 칸)에 곱한다 (D090)
+pub fn text_k(ui: &Ui) -> f32 {
+    TextStyle::Body.resolve(ui.style()).size / BODY
+}
+
+/// Windows 접근성 텍스트 크기(100~225%)를 배율로. 다른 OS·읽기 실패는 1 (D018·D090).
+/// 실행할 때 한 번 읽는다: 실행 중에 바꾸면 다시 켜야 반영된다
+fn os_text_scale() -> f32 {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // 콘솔 창을 띄우지 않는다
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Accessibility",
+                "/v",
+                "TextScaleFactor",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        if let Ok(out) = out
+            && let Some(k) = parse_text_scale(&String::from_utf8_lossy(&out.stdout))
+        {
+            return k;
+        }
+    }
+    1.0
+}
+
+/// `reg query` 출력의 `TextScaleFactor    REG_DWORD    0x96` 줄에서 배율 (1~2.25)
+fn parse_text_scale(out: &str) -> Option<f32> {
+    let line = out.lines().find(|l| l.contains("TextScaleFactor"))?;
+    let hex = line.split_whitespace().last()?.strip_prefix("0x")?;
+    let percent = u16::from_str_radix(hex, 16).ok()?;
+    Some((f32::from(percent) / 100.0).clamp(1.0, 2.25))
+}
+
+/// OS UI 글꼴 파일 후보 (D058): (라틴, 한글). 앞의 것부터 쓴다.
+/// 글꼴 파일과 그 안의 글꼴 번호 (.ttc)
+type Candidates = Vec<(PathBuf, u32)>;
+
+fn font_candidates() -> (Candidates, Candidates) {
+    if cfg!(windows) {
+        let fonts =
+            PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
+                .join("Fonts");
+        (
+            vec![
+                (fonts.join("SegUIVar.ttf"), 0),
+                (fonts.join("segoeui.ttf"), 0),
+            ],
+            vec![(fonts.join("malgun.ttf"), 0)],
+        )
+    } else if cfg!(target_os = "macos") {
+        // shortcut: macOS 경로는 기억에 기댄 값, 계획 3에서 사용자 Mac으로 확인
+        (
+            vec![("/System/Library/Fonts/SFNS.ttf".into(), 0)],
+            vec![("/System/Library/Fonts/AppleSDGothicNeo.ttc".into(), 0)],
+        )
+    } else {
+        (
+            Vec::new(),
+            [
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            ]
+            .iter()
+            .map(|p| (PathBuf::from(p), 0))
+            .collect(),
+        )
+    }
+}
+
+/// OS 글꼴을 읽어 라틴 글꼴 뒤에 한글 글꼴을 잇는다 (D058). 한글 글꼴을 못 찾으면 `None`(egui 기본 글꼴).
+/// 창을 띄우기 전에 부른다.
+pub fn load_fonts() -> Option<FontDefinitions> {
+    let read = |list: Candidates| {
+        list.into_iter().find_map(|(path, index)| {
+            let bytes = std::fs::read(path).ok()?;
+            Some(FontData {
+                index,
+                ..FontData::from_owned(bytes)
+            })
+        })
+    };
+    let (latin, hangul) = font_candidates();
+    let hangul = read(hangul)?;
+    let mut fonts = FontDefinitions::default();
+    let mut add = |name: &str, data: FontData, mono_too: bool| {
+        fonts.font_data.insert(name.to_owned(), Arc::new(data));
+        let prop = fonts.families.entry(FontFamily::Proportional).or_default();
+        prop.insert(usize::from(name == "hangul"), name.to_owned());
+        if mono_too {
+            // 고정폭 글꼴에는 한글이 없어 뒤에 잇는다
+            let mono = fonts.families.entry(FontFamily::Monospace).or_default();
+            mono.insert(1, name.to_owned());
+        }
+    };
+    if let Some(latin) = read(latin) {
+        add("latin", latin, false);
+    }
+    add("hangul", hangul, true);
+    // 굵은 글꼴 (지도 글자, 원본 QFont.Bold). 없으면 보통 글꼴로 대신한다
+    let (latin_bold, hangul_bold) = bold_candidates();
+    let mut family = Vec::new();
+    for (name, list) in [("latin_bold", latin_bold), ("hangul_bold", hangul_bold)] {
+        if let Some(data) = read(list) {
+            fonts.font_data.insert(name.to_owned(), Arc::new(data));
+            family.push(name.to_owned());
+        }
+    }
+    if !family.iter().any(|n| n == "hangul_bold") {
+        family.clone_from(&fonts.families[&FontFamily::Proportional]);
+    }
+    fonts
+        .families
+        .insert(FontFamily::Name("bold".into()), family);
+    Some(fonts)
+}
+
+/// 굵은 글꼴 파일 후보: (라틴, 한글)
+fn bold_candidates() -> (Candidates, Candidates) {
+    if cfg!(windows) {
+        let fonts =
+            PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
+                .join("Fonts");
+        (
+            vec![(fonts.join("segoeuib.ttf"), 0)],
+            vec![(fonts.join("malgunbd.ttf"), 0)],
+        )
+    } else {
+        // shortcut: macOS·리눅스 굵은 글꼴은 보통 글꼴로 대신, 계획 3에서 Mac으로 확인
+        (Vec::new(), Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 메뉴가 아니라 지도 위 탭으로 옮긴 것
+    const ROUTE_PANEL: &str = "지도 왼쪽 노선 목록";
+
+    /// v1.60 메뉴 항목 → 새 메뉴 (F11 "v1.60에서 쓸 수 있던 것은 새 메뉴에서 찾을 수 있다")
+    const OLD_TO_NEW: [(&str, &str, &str); 14] = [
+        ("[메뉴] 인증키 입력", "설정", "인증키 입력"),
+        ("[메뉴] 갱신주기 입력", "설정", "갱신주기 입력"),
+        ("[메뉴] 기록 시작", "기록", "기록 시작"),
+        ("[메뉴] 예약 기록 시작", "기록", "예약 기록 시작"),
+        ("[메뉴] 프로그램 종료", "기록", "프로그램 종료"),
+        (
+            "[옵션] 엑셀 출처 표시 시트 추가",
+            "설정",
+            "엑셀 출처 표시 시트 추가",
+        ),
+        (
+            "[옵션] 실행 즉시 자동 기록시작",
+            "설정",
+            "실행 시 자동 기록 시작",
+        ),
+        ("[노선목록]", ROUTE_PANEL, ""),
+        ("[운행 횟수 · 교대 설정]", "설정", "운행 횟수 · 교대 설정"),
+        ("[노선도 선택]", ROUTE_PANEL, ""),
+        ("[테마] 라이트모드", "설정", "라이트모드"),
+        ("[테마] 다크모드", "설정", "다크모드"),
+        ("[API 현황] API 현황 보기", "도움말", "API 현황 보기"),
+        (
+            "[프로그램 정보] 프로그램 정보 보기",
+            "도움말",
+            "프로그램 정보 보기",
+        ),
+    ];
+
+    #[test]
+    fn app_menus_cover_v1_60() {
+        let themes: Vec<&str> = MENU_THEME.iter().map(|(l, _)| *l).collect();
+        for (old, menu, item) in OLD_TO_NEW {
+            assert!(
+                MENUS.contains(&menu) || menu == ROUTE_PANEL,
+                "{old}: [{menu}] 없음"
+            );
+            let items: Vec<&str> = match menu {
+                "기록" => MENU_RECORD.to_vec(),
+                "설정" => [&MENU_SETTINGS[..], &themes].concat(),
+                "도움말" => MENU_HELP.to_vec(),
+                _ => vec![""], // 노선 목록 패널
+            };
+            assert!(items.contains(&item), "{old} → [{menu}] {item} 없음");
+        }
+        // F11에서 더한 것: 시스템 기본 테마, 단축키 목록
+        assert!(themes.contains(&"시스템 기본") && MENU_HELP.contains(&"단축키"));
+    }
+
+    #[test]
+    fn app_routes_group_by_type() {
+        // 간선·지선·마을 순, 종류를 모르면 기타로 맨 뒤, 묶음 안은 노선 목록 순서 (D085)
+        let list: Vec<(String, String)> = [
+            ("a", "110A"),
+            ("b", "143"),
+            ("c", "1020"),
+            ("d", "성북05"),
+            ("e", "9999"),
+        ]
+        .map(|(i, n)| (i.into(), n.into()))
+        .to_vec();
+        let types: HashMap<String, String> = [("a", "4"), ("b", "3"), ("c", "4"), ("d", "2")]
+            .map(|(i, t)| (i.into(), t.into()))
+            .into();
+        let groups = route_groups(&list, &types);
+        let got: Vec<(&str, Vec<&str>)> = groups
+            .iter()
+            .map(|(label, routes)| (*label, routes.iter().map(|(_, n)| n.as_str()).collect()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("간선", vec!["143"]),
+                ("지선", vec!["110A", "1020"]),
+                ("마을", vec!["성북05"]),
+                ("기타", vec!["9999"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn app_records_width_comes_back_after_window_grows() {
+        // 창을 줄이면 지도 몫을 남기고 줄고, 다시 키우면 고른 폭으로 돌아온다 (D088)
+        let wanted = 560.0;
+        assert!((records_width(wanted, 1300.0) - wanted).abs() < f32::EPSILON);
+        let small = records_width(wanted, 1000.0);
+        assert!((small - (1000.0 - CENTER_MIN)).abs() < f32::EPSILON);
+        assert!((records_width(wanted, 1300.0) - wanted).abs() < f32::EPSILON);
+        // 아무리 좁아도 최소 폭, 최소 창 크기에서도 지도 몫이 남는다
+        assert!((records_width(wanted, 500.0) - RECORDS_MIN).abs() < f32::EPSILON);
+        const { assert!(MIN_WINDOW[0] >= ROUTES_W + CENTER_MIN + RECORDS_MIN) };
+    }
+
+    #[test]
+    fn app_records_panel_restores_width_in_real_frames() {
+        // egui가 기억한 폭을 실제로 덮어쓰는지: 창 1400 → 900 → 1400 (D088)
+        let ctx = egui::Context::default();
+        let mut wanted = RECORDS_W;
+        let frame = |w: f32, wanted: &mut f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(w, 800.0),
+                )),
+                ..Default::default()
+            };
+            let mut shown = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                shown = records_panel(ui, wanted, |ui| {
+                    // 실제 기록 표처럼 패널을 채운다 (비면 egui가 최소 폭으로 줄인다)
+                    ui.allocate_space(ui.available_size());
+                });
+            });
+            out.textures_delta.clear();
+            shown
+        };
+        let first = frame(1400.0, &mut wanted);
+        assert!((first - RECORDS_W).abs() <= 1.0, "{first}");
+        let small = frame(900.0, &mut wanted);
+        assert!((small - RECORDS_MIN).abs() <= 1.0, "{small}");
+        let back = frame(1400.0, &mut wanted);
+        assert!((back - RECORDS_W).abs() <= 1.0, "{back}");
+        assert!(
+            (wanted - RECORDS_W).abs() <= 1.0,
+            "고른 폭은 그대로 {wanted}"
+        );
+    }
+
+    #[test]
+    fn app_log_panel_keeps_dragged_height() {
+        // 끌어 놓은 높이가 다음 프레임들에서 줄거나 늘지 않는다: 패널은 내용 높이를 저장한다
+        let ctx = egui::Context::default();
+        let lines = ["한 줄"; 30];
+        let frame = |drag: Option<(f32, f32)>| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            if let Some((from, to)) = drag {
+                let pos = |y| egui::pos2(400.0, y);
+                input.events = vec![
+                    egui::Event::PointerMoved(pos(from)),
+                    egui::Event::PointerButton {
+                        pos: pos(from),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerMoved(pos(to)),
+                ];
+            }
+            let mut top = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                top = Panel::bottom("log")
+                    .resizable(true)
+                    .default_size(154.0)
+                    .show(ui, |ui| log_lines(ui, &lines))
+                    .response
+                    .rect
+                    .top();
+            });
+            out.textures_delta.clear();
+            top
+        };
+        let start = frame(None);
+        assert!((600.0 - start - 154.0).abs() <= 1.0, "{start}");
+        // 위로 150 끌어 올리고 놓는다
+        frame(Some((start, start)));
+        frame(Some((start, start - 150.0)));
+        let release = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos: egui::pos2(400.0, start - 150.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(release, |ui| {
+            Panel::bottom("log")
+                .resizable(true)
+                .default_size(154.0)
+                .show(ui, |ui| log_lines(ui, &lines));
+        });
+        out.textures_delta.clear();
+        let dragged = frame(None);
+        for _ in 0..20 {
+            let now = frame(None);
+            assert!((now - dragged).abs() <= 1.0, "끌어 놓은 {dragged} → {now}");
+        }
+        assert!(
+            dragged < start - 100.0,
+            "끌기가 먹지 않음: {start} → {dragged}"
+        );
+    }
+
+    #[test]
+    fn app_log_panel_keeps_three_lines_when_shrunk() {
+        // 아래 끝까지 끌어 내려도 로그 3줄은 보인다 (D097)
+        let ctx = egui::Context::default();
+        let lines = ["한 줄"; 30];
+        let screen = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 600.0),
+        ));
+        let run = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: screen,
+                events,
+                ..Default::default()
+            };
+            let (mut top, mut scroll_h, mut rows) = (0.0, 0.0, 0.0);
+            let mut out = ctx.run_ui(input, |ui| {
+                let min = log_min_height(ui);
+                top = Panel::bottom("log")
+                    .resizable(true)
+                    .default_size(154.0)
+                    .min_size(min)
+                    .show(ui, |ui| {
+                        ui.label("로그");
+                        let before = ui.cursor().top();
+                        log_lines(ui, &lines);
+                        scroll_h = ui.min_rect().bottom() - before - LOG_BOTTOM;
+                    })
+                    .response
+                    .rect
+                    .top();
+                rows = log_rows_height(ui, LOG_MIN_LINES);
+            });
+            out.textures_delta.clear();
+            (top, scroll_h, rows)
+        };
+        let (start, ..) = run(Vec::new());
+        let press = |y: f32, pressed: bool| egui::Event::PointerButton {
+            pos: egui::pos2(400.0, y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(vec![
+            egui::Event::PointerMoved(egui::pos2(400.0, start)),
+            press(start, true),
+        ]);
+        run(vec![egui::Event::PointerMoved(egui::pos2(400.0, 595.0))]);
+        run(vec![press(595.0, false)]);
+        let (top, scroll_h, rows) = run(Vec::new());
+        assert!(top > start + 20.0, "줄어들어야 한다: {start} → {top}");
+        assert!(scroll_h + 1.0 >= rows, "로그 칸 {scroll_h} < 3줄 {rows}");
+    }
+
+    #[test]
+    fn app_log_panel_leaves_map_min_height() {
+        // 로그를 위 끝까지 끌어 올려도 지도 몫 최소 높이는 남는다 (D098)
+        let ctx = egui::Context::default();
+        let screen = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(MIN_WINDOW[0], MIN_WINDOW[1]),
+        ));
+        let run = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: screen,
+                events,
+                ..Default::default()
+            };
+            let (mut top, mut center) = (0.0, 0.0);
+            let mut out = ctx.run_ui(input, |ui| {
+                top = Panel::bottom("log")
+                    .resizable(true)
+                    .default_size(154.0)
+                    .min_size(log_min_height(ui))
+                    .max_size(log_max_height(ui))
+                    .show(ui, |ui| log_lines(ui, &["한 줄"; 30]))
+                    .response
+                    .rect
+                    .top();
+                center = CentralPanel::default()
+                    .show(ui, |ui| ui.available_height())
+                    .inner;
+                assert!(center + 0.5 >= map::min_height(ui), "지도 몫 {center}");
+            });
+            out.textures_delta.clear();
+            top
+        };
+        let start = run(Vec::new());
+        let press = |y: f32, pressed: bool| egui::Event::PointerButton {
+            pos: egui::pos2(400.0, y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(vec![
+            egui::Event::PointerMoved(egui::pos2(400.0, start)),
+            press(start, true),
+        ]);
+        run(vec![egui::Event::PointerMoved(egui::pos2(400.0, 5.0))]);
+        run(vec![press(5.0, false)]);
+        let top = run(Vec::new());
+        assert!(top < start - 100.0, "끌기가 먹지 않음: {start} → {top}");
+    }
+
+    #[test]
+    fn app_no_key_card_offers_key_input() {
+        // 인증키가 없으면 지도 자리에 안내와 [인증키 입력] (D087)
+        let ctx = egui::Context::default();
+        let mut clicked = true;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| clicked = no_key_card(ui));
+        // 화면에 올리지 않는 시험이라 글꼴 텍스처는 버린다
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    Some(t.galley.text().to_owned())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("인증키를 등록하세요")),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == "인증키 입력"), "{texts:?}");
+        assert!(!clicked, "누르지 않았다");
+    }
+
+    #[test]
+    fn app_status_shows_recording_state() {
+        // 상태 줄 (D083): 기록 전·예약·기록 중·갱신 끊김
+        let t = |h, m, s| {
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 11)
+                .and_then(|d| d.and_hms_opt(h, m, s))
+                .expect("시각")
+        };
+        let idle = Status {
+            recording: false,
+            refreshed: None,
+            start_at: None,
+            stop_at: None,
+        };
+        assert_eq!(idle.line(t(9, 0, 0)), ("○ 기록 대기".to_owned(), false));
+        let booked = Status {
+            start_at: Some(t(10, 30, 0)),
+            ..idle
+        };
+        assert_eq!(booked.line(t(9, 0, 0)).0, "○ 시작 예약 2026-12-11 10:30");
+        let first = Status {
+            recording: true,
+            ..idle
+        };
+        assert_eq!(first.line(t(9, 0, 0)).0, "● 기록 중 · 첫 갱신 기다리는 중");
+        let running = Status {
+            refreshed: Some((t(9, 0, 0), t(9, 0, 25))),
+            stop_at: Some(t(23, 0, 0)),
+            ..first
+        };
+        assert_eq!(
+            running.line(t(9, 0, 10)),
+            (
+                "● 기록 중 · 마지막 갱신 09:00:00 · 다음 15초 · 중지 예약 2026-12-11 23:00"
+                    .to_owned(),
+                false
+            )
+        );
+        // 다음 갱신 예정에서 60초를 넘기면 경고 (깨어남 판정과 같은 여유, D044)
+        assert!(!running.line(t(9, 1, 25)).1);
+        let (text, warn) = running.line(t(9, 3, 30));
+        assert!(warn);
+        assert_eq!(
+            text,
+            "● 기록 중 · 3분째 갱신 없음 (마지막 09:00:00) · 중지 예약 2026-12-11 23:00"
+        );
+    }
+
+    #[test]
+    fn app_text_scale_follows_windows_text_size() {
+        // reg query 출력에서 접근성 텍스트 크기(%)를 읽는다 (D018·D090)
+        let out = "KEY\r\n    TextScaleFactor    REG_DWORD    0x96\r\n";
+        assert_eq!(parse_text_scale(out), Some(1.5));
+        assert_eq!(
+            parse_text_scale("    TextScaleFactor    REG_DWORD    0x12c"),
+            Some(2.25)
+        );
+        assert_eq!(parse_text_scale(""), None);
+        // 글자만 키운다
+        let big = text_styles(1.5);
+        assert!((big[&TextStyle::Body].size - BODY * 1.5).abs() < f32::EPSILON);
+        assert!((big[&TextStyle::Small].size - MIN_TEXT * 1.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn app_text_is_at_least_9pt() {
+        for (style, font) in text_styles(1.0) {
+            assert!(font.size >= MIN_TEXT, "{style:?} {}", font.size);
+        }
+        assert!((MIN_TEXT - 9.0 * 96.0 / 72.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn diag_counts_frames_over_100ms() {
+        let mut d = Diag::new(Instant::now());
+        assert!(
+            d.frame(None)
+                .is_some_and(|l| l.starts_with("[진단] 첫 화면: 실행부터 "))
+        );
+        assert_eq!(d.frame(Some(0.016)), None);
+        assert_eq!(d.frame(Some(0.1)), None);
+        assert_eq!(
+            d.frame(Some(0.15)).as_deref(),
+            Some("[진단] 화면 한 장 150ms — 100ms 초과 1회")
+        );
+        assert!(d.frame(Some(0.2)).is_some_and(|l| l.ends_with("초과 2회")));
+        assert!(d.routes_ready().is_some());
+        assert_eq!(d.routes_ready(), None, "노선목록 준비는 처음 한 번만");
+    }
+}
