@@ -1,12 +1,14 @@
 //! 설정 파일 `Seoul_Bus_Config.ini` 읽기·쓰기 (원본 【6-17】【6-18】, 파이썬 v1.24).
 //!
-//! 형식은 파이썬 `configparser`와 같게 읽고 쓴다. 파이썬판이 쓰는 [keys]·[favorites]는 읽지도 쓰지도 않고,
-//! 저장할 때 모르는 섹션·키와 함께 그대로 남긴다 (D008). 즐겨찾기(JSON) 읽기는 노선 검색 창과 함께(계획 2).
+//! 형식은 파이썬 `configparser`와 같게 읽고 쓴다. 파이썬판이 쓰는 [keys]는 읽지도 쓰지도 않고,
+//! 저장할 때 모르는 섹션·키와 함께 그대로 남긴다 (D008). [favorites] `data`는 파이썬판과 같은 JSON (원본 【6-50】【6-51】).
 
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::Path;
+
+use serde_json::{Map, Value};
 
 /// 갱신 주기 기본값(초). ini 값이 없거나 10 미만이거나 숫자가 아니면 이 값 (D007)
 pub const DEFAULT_INTERVAL: u64 = 25;
@@ -41,6 +43,8 @@ pub struct Config {
     pub selected: Vec<(String, String)>,
     /// `[options] theme` (DBR D061)
     pub theme: Theme,
+    /// `[favorites] data` — 즐겨찾기 항목(`route_id`·`name`·`type` 등 원본 검색 결과 칸, 모르는 칸도 그대로)
+    pub favorites: Vec<Map<String, Value>>,
 }
 
 impl Default for Config {
@@ -51,6 +55,7 @@ impl Default for Config {
             refresh_interval: DEFAULT_INTERVAL,
             selected: Vec::new(),
             theme: Theme::System,
+            favorites: Vec::new(),
         }
     }
 }
@@ -112,6 +117,7 @@ impl Config {
                 upsert(&mut c.selected, rid, rnm.to_owned());
             }
         }
+        c.favorites = favorites(&doc).unwrap_or_default();
         c
     }
 
@@ -141,6 +147,12 @@ impl Config {
             .map(|(rid, rnm)| format!("{rid}:{rnm}"))
             .collect();
         doc.set("routes", "selected", selected.join(","));
+        // 바뀌었을 때만 쓴다: 그대로면 파이썬판이 쓴 글자를 두고, 없거나 깨졌는데 비어 있으면 원래 글자를 지우지 않는다(원본은 빈 목록으로 덮음)
+        let old = favorites(&doc);
+        if old.as_ref() != Some(&self.favorites) && !(old.is_none() && self.favorites.is_empty()) {
+            let json = serde_json::to_string(&self.favorites).map_err(io::Error::other)?;
+            doc.set("favorites", "data", json);
+        }
 
         let tmp = path.with_file_name(format!(
             "{}.tmp",
@@ -153,6 +165,11 @@ impl Config {
         })?;
         Ok(())
     }
+}
+
+/// [favorites] `data`를 항목 목록으로. 없거나 JSON 목록이 아니면 `None` (원본 `_load_favorites`는 빈 목록)
+fn favorites(doc: &Doc) -> Option<Vec<Map<String, Value>>> {
+    serde_json::from_str(doc.get("favorites", "data")?).ok()
 }
 
 /// 원본 `_ini_str_to_bool`

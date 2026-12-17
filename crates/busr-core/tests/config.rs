@@ -1,5 +1,6 @@
 //! ini 설정: 기준 파일은 `tools/make_config_golden.py`가 파이썬판 v1.24의 `_load_config`·`_save_config`로 만든다.
 //! 파이썬판이 아는 값은 갱신 주기·[keys]·[favorites]뿐이라, [routes]·theme는 Rust판 결정(D014)으로 따로 본다.
+//! 즐겨찾기는 `_load_favorites`·`_save_favorites`가 읽고 쓴 것과 같은 목록인지 본다.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,98 @@ fn config_load_interval_matches_python() {
             "{name}"
         );
     }
+}
+
+/// 원본이 읽은 즐겨찾기 (ini 형식 오류로 원본이 멈춘 경우는 빈 목록)
+fn python_favorites(golden: &Value, name: &str) -> Value {
+    let v = &golden["favorites"][name];
+    if v.is_string() {
+        Value::Array(Vec::new())
+    } else {
+        v.clone()
+    }
+}
+
+fn as_json(c: &Config) -> Value {
+    serde_json::to_value(&c.favorites).expect("즐겨찾기 JSON")
+}
+
+#[test]
+fn config_load_favorites_matches_python() {
+    let golden = golden();
+    for name in golden["favorites"].as_object().unwrap().keys() {
+        let c = if name == "missing" {
+            Config::load(Path::new("없는_파일.ini"))
+        } else {
+            load(name)
+        };
+        assert_eq!(as_json(&c), python_favorites(&golden, name), "{name}");
+    }
+    assert_eq!(
+        load("values").favorites[1]["memo"],
+        golden["fav_save"][0]["memo"],
+        "모르는 칸"
+    );
+}
+
+#[test]
+fn config_save_favorites_like_python() {
+    let golden = golden();
+    let dir = temp_dir("config-fav");
+    let path = dir.join("Seoul_Bus_Config.ini");
+    fs::copy(Path::new(CASES).join("values.ini"), &path).unwrap();
+    let mut c = Config::load(&path);
+    c.favorites = serde_json::from_value(golden["fav_save"].clone()).unwrap();
+    c.save(&path).unwrap();
+
+    let ours = fs::read_to_string(&path).unwrap();
+    let python = fs::read_to_string(Path::new(CASES).join("values.fav_saved.ini")).unwrap();
+    let data = |text: &str| -> Value {
+        let line = text
+            .lines()
+            .find_map(|l| l.strip_prefix("data = "))
+            .unwrap();
+        serde_json::from_str(line).unwrap()
+    };
+    assert_eq!(data(&ours), data(&python), "파이썬이 읽어도 같은 목록");
+    assert_eq!(data(&ours), golden["fav_save"]);
+    let keys = |text: &str| {
+        sections(text)
+            .into_iter()
+            .find(|(s, _)| s == "keys")
+            .unwrap()
+            .1
+    };
+    assert_eq!(keys(&ours), keys(&python), "[keys] 줄은 그대로");
+    assert_eq!(Config::load(&path), c);
+}
+
+#[test]
+fn config_save_keeps_broken_favorites() {
+    let dir = temp_dir("config-fav-broken");
+    let path = dir.join("Seoul_Bus_Config.ini");
+    let broken = r#"data = [{"route_id": "100100097", "name": "650""#;
+    for name in ["fav_broken", "fav_empty"] {
+        fs::copy(Path::new(CASES).join(format!("{name}.ini")), &path).unwrap();
+        let mut c = Config::load(&path);
+        assert!(c.favorites.is_empty(), "{name}");
+        c.refresh_interval = 60;
+        c.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let want = if name == "fav_broken" {
+            broken
+        } else {
+            "data = []"
+        };
+        assert!(text.lines().any(|l| l == want), "{name}: 원래 글자 그대로");
+    }
+    // 고친 사람이 즐겨찾기를 더하면 그때는 새 목록으로 쓴다
+    fs::copy(Path::new(CASES).join("fav_broken.ini"), &path).unwrap();
+    let mut c = Config::load(&path);
+    c.favorites
+        .push(serde_json::from_str(r#"{"route_id": "1", "name": "650"}"#).unwrap());
+    c.save(&path).unwrap();
+    assert_eq!(Config::load(&path).favorites, c.favorites);
 }
 
 #[test]
@@ -125,6 +218,9 @@ fn config_save_new_file_round_trip() {
             ("100100389".into(), "9401".into()),
         ],
         theme: Theme::Dark,
+        favorites: vec![
+            serde_json::from_str(r#"{"route_id": "100100100", "name": "650"}"#).unwrap(),
+        ],
     };
     c.save(&path).unwrap();
     assert_eq!(Config::load(&path), c);
