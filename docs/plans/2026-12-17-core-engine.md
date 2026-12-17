@@ -26,10 +26,10 @@ Status: active | Started: 2026-12-17 | Source: PRD F2, F3, F6(API 부분), F1(in
 - (없음)
 
 ## 작업
-- [ ] 1. 파이썬 v1.24: 갱신 주기를 ini [options] refresh_interval에 저장·복원(없거나 10 미만·숫자 아님이면 25), APP_VERSION "1.24" — `Seoul_Bus_Drive_Recorder_v1_23.py > _ask_interval【6-46】, _load_config【6-17】, _save_config【6-18】` (D007)
+- [x] 1. 파이썬 v1.24: 갱신 주기를 ini [options] refresh_interval에 저장·복원(없거나 10 미만·숫자 아님이면 25), APP_VERSION "1.24" — `Seoul_Bus_Drive_Recorder_v1_23.py > _ask_interval【6-46】, _load_config【6-17】, _save_config【6-18】` (D007)
   - 확인: `file` → CRLF 유지, diff는 해당 함수만 | 기기: 주기 40으로 바꾸고 재실행 → 40초, ini 값 abc·5 → 25초
   - 기기 확인 뒤 exe 빌드(먼저 물음)와 `v1.24` 태그
-  - 진행: 2026-12-17 기기 확인 통과(4항목, .venv에서 .py 실행), exe 빌드·태그 남음 — CRLF 유지, diff는 APP_VERSION·【6-17】【6-18】【6-46】만(+15 −3). 파일 이름은 DBR처럼 그대로(`_v1_23.py`). 자체 시험(.venv, 설정 함수만 떼어 임시 ini): 40 저장·복원, abc·5·빈값·[options] 없음→25, 즐겨찾기 저장·읽기와 서로 지우지 않음
+  - 결과: 2026-12-17 통과 — 기기 확인 4항목(.venv에서 .py 실행). `Python_Build.spec` 버전 1_24·소스 파일 이름 v1_23 지정(DBR ccf0afd와 같게), PyInstaller 6.22.3으로 `dist/Seoul_Bus_Drive_Recorder_v1_24.exe`(79MB) 빌드, 실행하면 창 제목 v1.24. `v1.24` 태그 — CRLF 유지, diff는 APP_VERSION·【6-17】【6-18】【6-46】만(+15 −3). 파일 이름은 DBR처럼 그대로(`_v1_23.py`). 자체 시험(.venv, 설정 함수만 떼어 임시 ini): 40 저장·복원, abc·5·빈값·[options] 없음→25, 즐겨찾기 저장·읽기와 서로 지우지 않음
 - [ ] 2. 파이썬판 속도 기준 측정 — DBR `tools/measure_window.py`·`measure_python.md`를 busr용으로 복사, PRD §1 숫자 확정 (OPEN Q012) (after: 1)
   - 확인: 기기: v1.24 exe 5회 실행해 창 표시 중앙값, 기록 중 2분 절차의 100ms 이상 멈춤 횟수 → PRD §1에 기록
 - [ ] 3. 보안 정책·참고 문서 — `docs/SECURITY_POLICY.md`(DBR 것에서 이름·ini·파일 이름·다중 창 바꿈), `docs/REFERENCE.md`(R§1 구조, R§2 외부 사양, R§6 원본과 다른 점) (D008, D010)

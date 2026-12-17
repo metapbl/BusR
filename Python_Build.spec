@@ -10,7 +10,7 @@
 # - macOS에서는 단일 바이너리에 아이콘이 적용되지 않으므로,
 #   BUNDLE 블록으로 .app 번들을 함께 생성해 bus.icns를 적용한다.
 
-APP_VERSION = "1_23"  # 앱/파일명에 쓰이는 버전 표기 (예: v1_21)
+APP_VERSION = "1_24"  # 앱/파일명에 쓰이는 버전 표기 (예: v1_21)
 
 VERSION_DOT = APP_VERSION.replace("_", ".")
 
@@ -21,7 +21,7 @@ BUNDLE_ID = "com.metapbl.seoulbusdriverecorder"
 import sys
 
 APP_NAME = f"Seoul_Bus_Drive_Recorder_v{APP_VERSION}"
-SOURCE_SCRIPT = f"{APP_NAME}.py"
+SOURCE_SCRIPT = "Seoul_Bus_Drive_Recorder_v1_23.py"  # 파일 이름은 v1_23 그대로, 버전은 위 APP_VERSION
 DISPLAY_NAME = f"Seoul Bus Drive Recorder v{VERSION_DOT}"
 
 app_icon = 'assets/bus.icns' if sys.platform == 'darwin' else 'assets/bus.ico'
