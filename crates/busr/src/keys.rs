@@ -6,7 +6,8 @@
 use busr_core::api::KeyCheck;
 
 /// OS 보관소의 서비스 이름. 사용자 이름 자리에 "main"·"back"
-const SERVICE: &str = "DJ_Bus_Drive_Recorder";
+/// DBR(`DJ_Bus_Drive_Recorder`)과 다른 항목: 한쪽 [삭제]가 다른 프로그램을 끊지 않게 (D008)
+const SERVICE: &str = "Seoul_Bus_Drive_Recorder";
 const MAIN: &str = "main";
 const BACK: &str = "back";
 /// 원본 64자리 인증키
@@ -180,6 +181,13 @@ mod tests {
     }
 
     #[test]
+    fn keys_service_is_not_dbr() {
+        // DBR 키를 읽거나 지우지 않는다 (D008)
+        assert_eq!(SERVICE, "Seoul_Bus_Drive_Recorder");
+        assert_ne!(SERVICE, "DJ_Bus_Drive_Recorder");
+    }
+
+    #[test]
     fn keys_valid_key_checks_length() {
         assert!(valid_key(&key('a'), ""));
         assert!(valid_key(&key('a'), &key('b')));
@@ -280,7 +288,7 @@ mod tests {
         assert!(LOAD_FAILED.contains("OS 보관소") && LOAD_FAILED.contains("이번 실행 동안"));
         assert_eq!(delete(&store), Err(DELETE_FAILED));
         // 저장 실패 뒤 설정을 저장해도 ini에 키가 없다
-        let ini = std::env::temp_dir().join(format!("dbr_keys_test_{}.ini", std::process::id()));
+        let ini = std::env::temp_dir().join(format!("busr_keys_test_{}.ini", std::process::id()));
         let _ = std::fs::remove_file(&ini);
         Config::default().save(&ini).expect("ini 저장");
         let text = std::fs::read_to_string(&ini).expect("ini 읽기");

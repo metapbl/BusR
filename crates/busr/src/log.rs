@@ -198,7 +198,7 @@ mod tests {
 
     /// 모든 알림 종류 (판정 이벤트 포함). 새 종류가 생기면 `lines`의 match가 먼저 알린다.
     fn all_updates() -> Vec<Update> {
-        let missing = std::env::temp_dir().join("dbr_log_test_없는_폴더");
+        let missing = std::env::temp_dir().join("busr_log_test_없는_폴더");
         let now = NaiveDate::from_ymd_opt(2026, 12, 9)
             .and_then(|d| d.and_hms_opt(10, 0, 0))
             .expect("시각");
@@ -249,7 +249,7 @@ mod tests {
                 types: HashMap::new(),
             },
             Update::Started {
-                path: PathBuf::from("대진여객운행기록_20261209_100000.xlsx"),
+                path: PathBuf::from("운행기록_간선_650_20261209_100000.xlsx"),
                 interval: 25,
             },
             Update::NotReady,
@@ -259,8 +259,8 @@ mod tests {
             Update::SaveFailed(SaveError::Locked(std::io::Error::other("사용 중"))),
             Update::SaveFailed(write_error),
             Update::Completed {
-                done: PathBuf::from("대진여객운행기록_20261208_완료.xlsx"),
-                live: PathBuf::from("대진여객운행기록_20261209_030000.xlsx"),
+                done: PathBuf::from("운행기록_간선_650_20261208_완료.xlsx"),
+                live: PathBuf::from("운행기록_간선_650_20261209_030000.xlsx"),
                 analysis: Ok(()),
             },
             Update::CompleteFailed(std::io::Error::other("사용 중")),
@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(
             all[10],
             [
-                "자동 저장 파일: 대진여객운행기록_20261209_100000.xlsx",
+                "자동 저장 파일: 운행기록_간선_650_20261209_100000.xlsx",
                 "▶ 자동 기록을 시작합니다. (주기: 25초)",
             ]
         );
@@ -339,9 +339,9 @@ mod tests {
         assert_eq!(
             all[17],
             [
-                "[파일] 완료 전환: 대진여객운행기록_20261208_완료.xlsx",
+                "[파일] 완료 전환: 운행기록_간선_650_20261208_완료.xlsx",
                 "[분석] 노선 분석 탭 추가",
-                "[파일] 실시간 기록파일 변경: 대진여객운행기록_20261209_030000.xlsx",
+                "[파일] 실시간 기록파일 변경: 운행기록_간선_650_20261209_030000.xlsx",
             ]
         );
         assert_eq!(

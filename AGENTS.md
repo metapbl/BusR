@@ -8,7 +8,7 @@
 - `docs/` — PRD·진행·결정. 서울시 API 활용가이드 docx와 노선·정류소 xlsx
 - `assets/` — 아이콘
 - `crates/busr-core/` — 판정·저장·분석 (화면 없음, 자동 테스트 대상). DBR `dbr-core` c8dda78 복사 (D002, D016)
-- `crates/busr/` — egui 화면과 실행 파일. DBR `dbr` c8dda78 복사, 서울판으로 바꾸는 것은 계획 2. 그 전에는 실행하지 않는다(keyring 항목·ini 이름이 아직 DBR 것)
+- `crates/busr/` — egui 화면과 실행 파일. DBR `dbr` c8dda78 복사를 서울판으로 바꾸는 중(계획 2). keyring `Seoul_Bus_Drive_Recorder`, ini `Seoul_Bus_Config.ini`(실행 파일 폴더, D018)
 
 ## 명령
 - 전체 테스트: `cargo test --workspace` · 빠른 확인: `cargo check -p busr-core` · 테스트 하나: `cargo test -p busr-core {이름 일부}`

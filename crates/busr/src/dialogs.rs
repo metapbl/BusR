@@ -578,7 +578,7 @@ pub fn program_info(
     let response = modal(ctx, "program_info").show(ctx, |ui| {
         ui.set_width(660.0 * crate::app::text_k(ui));
         let title = format!(
-            "대진여객 버스 운행기록 수집 프로그램 v{}",
+            "서울시내버스 노선 운행기록 수집 프로그램 v{}",
             env!("CARGO_PKG_VERSION")
         );
         if title_bar(ui, &title) {
@@ -605,8 +605,8 @@ pub fn program_info(
                     &[
                         Text("저장소 : "),
                         Link(
-                            "https://github.com/metapbl/DBR",
-                            "https://github.com/metapbl/DBR",
+                            "https://github.com/metapbl/BusR",
+                            "https://github.com/metapbl/BusR",
                         ),
                     ],
                 );

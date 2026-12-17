@@ -203,7 +203,7 @@ pub struct App {
     licenses: PathBuf,
     /// 노선 목록 체크로 정보를 받는 중인 노선 ID
     adding: Option<String>,
-    /// 진단 측정 (`DBR_DIAG`)
+    /// 진단 측정 (`BUSR_DIAG`)
     diag: Option<Diag>,
 }
 
@@ -351,7 +351,7 @@ impl App {
             Client::new(BASE_URL, &keys.main, &keys.back, TIMEOUT),
             Settings {
                 dir,
-                program: format!("DJ_Bus_Drive_Recorder v{}", env!("CARGO_PKG_VERSION")),
+                program: format!("Seoul_Bus_Drive_Recorder v{}", env!("CARGO_PKG_VERSION")),
                 interval: config.refresh_interval,
                 source_sheet: config.source_sheet,
             },
@@ -855,8 +855,8 @@ impl App {
         match keepawake::Builder::default()
             .idle(true)
             .reason("버스 운행 기록 중")
-            .app_name("DJ_Bus_Drive_Recorder")
-            .app_reverse_domain("kr.daejin.bus-recorder")
+            .app_name("Seoul_Bus_Drive_Recorder")
+            .app_reverse_domain("io.github.metapbl.busr")
             .create()
         {
             Ok(awake) => {
@@ -1097,9 +1097,9 @@ impl App {
 
     fn no_routes_text(&self) -> &'static str {
         if self.ready {
-            "대진여객 노선이 없습니다."
+            "노선이 없습니다."
         } else {
-            "노선목록 조회 중..."
+            "노선 불러오는 중..."
         }
     }
 
