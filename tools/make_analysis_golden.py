@@ -3,10 +3,13 @@
 사용 (BusR 폴더에서, .venv 파이썬으로):
     .venv\\Scripts\\python.exe tools\\make_analysis_golden.py
 
-- 입력: ../Data/임시 의 파이썬판 `_완료` (SOURCES). fixtures로 바이트 그대로 복사한다
+- 입력: ../Data/임시 의 파이썬판 `_완료` (SOURCES). fixtures로 복사하되, 출발·도착 짝이 안 맞는 차량(출발→출발,
+  출발 없는 도착, 도착 없이 끝난 출발)의 행은 뺀다. Rust판은 그 자리에 누락 행을 넣어(DBR D093) v1.0과 칸이 달라지므로
+  기준 비교는 누락 없는 기록으로만 한다(D006). 650 세 날은 그런 차량이 없어 그대로, 9401은 모든 날에 있어 그 차량만 뺀다
   다중 노선(MERGED): 실제 다중 노선 기록이 없어 두 노선 `_완료`의 기록 행을 첫 파일의 데이터 탭 하나에 이어 붙인다.
   두 날짜가 달라도 v1.0은 날짜를 보지 않고 노선·차량·시각으로만 나누므로 노선 탭의 셀·조건부 서식은 노선별로 따로 낸 것과 같다
-  (열 폭만 첫 파일 데이터 탭의 것을 모든 노선 탭에 쓴다)
+  (열 폭만 첫 파일 데이터 탭의 것을 모든 노선 탭에 쓴다). 합친 데이터 탭의 열 폭은 파이썬판 기록 프로그램
+  v1.24의 `_axs`로 다시 정한다(두 노선이 든 파일을 그 프로그램이 썼다면 가졌을 폭)
 - 출력: crates/busr-core/tests/fixtures/analysis/ 에 입력 `*_완료.xlsx`와 결과 `*_분석완료.xlsx`
 - 분석기 경로: ../서울버스운행분석기v1.0.py (BUS 폴더). 다르면 환경 변수 BUSR_ANALYZER로 지정
 - 같은 입력으로 두 번 만들어 셀 값·수식·서식·열 폭·조건부 서식이 같은지 확인하고, 다르면 실패한다
@@ -20,18 +23,20 @@ import sys
 import tempfile
 import types
 
+import pandas as pd
 from openpyxl import load_workbook
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUS = os.path.dirname(ROOT)
 DATA = os.path.join(BUS, "Data", "임시")
 FIXTURES = os.path.join(ROOT, "crates", "busr-core", "tests", "fixtures", "analysis")
+RECORDER = os.path.join(ROOT, "Seoul_Bus_Drive_Recorder_v1_23.py")
 ANALYZER = os.environ.get("BUSR_ANALYZER", os.path.join(BUS, "서울버스운행분석기v1.0.py"))
 
 # 650 평일·토·일, 9401 평일 (계획 1 정할 것 4)
 SOURCES = [
     "운행기록_간선_650_20261125_완료.xlsx",
-    "운행기록_간선_650_20261128_완료.xlsx",
+    "운행기록_간선_650_20261205_완료.xlsx",
     "운행기록_간선_650_20261129_완료.xlsx",
     "운행기록_광역_9401_20260924_완료.xlsx",
 ]
@@ -65,14 +70,60 @@ def data_sheet(wb):
     return next(ws for ws in wb.worksheets if ws["A1"].value == "데이터시각")
 
 
-def merge(first, second, dst):
-    wb = load_workbook(os.path.join(DATA, first))
+def gap_cars(rows):
+    """출발·도착 짝이 안 맞는 (노선, 차량). rows: (데이터시각, 구분, 정류소, 노선, 차량)."""
+    trips = {}
+    for t, kind, _, route, car in sorted(rows, key=lambda r: str(r[0])):
+        trips.setdefault((route, car), []).append(kind)
+    bad = set()
+    for key, kinds in trips.items():
+        open_ = False
+        for kind in kinds:
+            if kind == "운행시작":
+                if open_:
+                    bad.add(key)
+                open_ = True
+            elif kind == "운행종료":
+                if not open_:
+                    bad.add(key)
+                open_ = False
+        if open_:
+            bad.add(key)
+    return bad
+
+
+def copy_without_gaps(src, dst):
+    """데이터 탭에서 짝이 안 맞는 차량의 행을 뺀 사본. 반환: 뺀 차량 수."""
+    wb = load_workbook(src)
     ws = data_sheet(wb)
-    other = load_workbook(os.path.join(DATA, second), read_only=True)
+    rows = [(i, r[:5]) for i, r in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2)
+            if r[0] is not None and r[3] is not None and r[4] is not None]
+    bad = gap_cars([r for _, r in rows])
+    for i, r in reversed(rows):
+        if (r[3], r[4]) in bad:
+            ws.delete_rows(i)
+    wb.save(dst)
+    return len(bad)
+
+
+def load_recorder():
+    spec = importlib.util.spec_from_file_location("busr_v124", RECORDER)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.SeoulBusRecorder
+
+
+def merge(first, second, dst):
+    wb = load_workbook(first)
+    ws = data_sheet(wb)
+    other = load_workbook(second, read_only=True)
     for row in data_sheet(other).iter_rows(min_row=2, values_only=True):
         if any(v is not None for v in row):
             ws.append(row)
     other.close()
+    rows = list(ws.iter_rows(values_only=True))
+    load_recorder()._axs(None, ws, pd.DataFrame(rows[1:], columns=rows[0]))
     wb.save(dst)
 
 
@@ -99,9 +150,10 @@ def main():
         shutil.rmtree(FIXTURES)
     os.makedirs(FIXTURES)
     for name in SOURCES:
-        shutil.copyfile(os.path.join(DATA, name), os.path.join(FIXTURES, name))
+        dropped = copy_without_gaps(os.path.join(DATA, name), os.path.join(FIXTURES, name))
+        print(f"{name}: 짝이 안 맞는 차량 {dropped}대 뺌")
     for name, (first, second) in MERGED.items():
-        merge(first, second, os.path.join(FIXTURES, name))
+        merge(os.path.join(FIXTURES, first), os.path.join(FIXTURES, second), os.path.join(FIXTURES, name))
     for src in sorted(glob.glob(os.path.join(FIXTURES, "*_완료.xlsx"))):
         dst = src.replace("_완료.xlsx", "_분석완료.xlsx")
         with tempfile.TemporaryDirectory() as tmp:

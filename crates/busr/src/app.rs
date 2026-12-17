@@ -24,9 +24,7 @@ use eframe::egui::{
 
 use eframe::egui::emath::GuiRounding as _;
 
-use crate::dialogs::{
-    self, IntervalDialog, KeyAction, KeyDialog, Outcome, RulesDialog, ScheduleDialog,
-};
+use crate::dialogs::{self, IntervalDialog, KeyAction, KeyDialog, Outcome, ScheduleDialog};
 use crate::images;
 use crate::keys::{self, Keys, Verdict};
 use crate::log::Log;
@@ -41,10 +39,9 @@ const BODY: f32 = 13.5;
 /// 메뉴 항목 (F11 메뉴 재편, D049). 기록 중이면 [기록]의 앞 두 항목은 "기록 중지"·"예약 기록 중지".
 /// 노선 고르기는 메뉴가 아니라 지도 왼쪽 노선 목록이다 (D085).
 pub const MENU_RECORD: [&str; 3] = ["기록 시작", "예약 기록 시작", "프로그램 종료"];
-pub const MENU_SETTINGS: [&str; 6] = [
+pub const MENU_SETTINGS: [&str; 5] = [
     "인증키 입력",
     "갱신주기 입력",
-    "운행 횟수 · 교대 설정",
     "엑셀 출처 표시 시트 추가",
     "실행 시 자동 기록 시작",
     "테마",
@@ -145,8 +142,6 @@ pub struct App {
     ctx: egui::Context,
     config_path: PathBuf,
     config: Config,
-    /// 운행 횟수·교대 (서울판 ini에는 없어 실행 동안만). 계획 2에서 [운행 횟수 · 교대 설정] 메뉴와 함께 지운다
-    rules: Vec<(String, (usize, usize))>,
     commands: Sender<Command>,
     updates: Receiver<Update>,
     worker: Option<JoinHandle<()>>,
@@ -185,7 +180,6 @@ pub struct App {
     notice: Option<String>,
     interval_dialog: Option<IntervalDialog>,
     schedule_dialog: Option<ScheduleDialog>,
-    rules_dialog: Option<RulesDialog>,
     /// 예·아니오 확인 창
     confirm: Option<Confirm>,
     /// 시작·중지 예약 시각 (작업 스레드도 같은 값을 들고 시각이 되면 알린다)
@@ -360,7 +354,6 @@ impl App {
                 program: format!("DJ_Bus_Drive_Recorder v{}", env!("CARGO_PKG_VERSION")),
                 interval: config.refresh_interval,
                 source_sheet: config.source_sheet,
-                rules: HashMap::new(),
             },
             Box::new(|| Local::now().naive_local()),
             Box::new(move |u| {
@@ -412,8 +405,6 @@ impl App {
             notice: notice.map(str::to_owned),
             interval_dialog: None,
             schedule_dialog: None,
-            rules_dialog: None,
-            rules: Vec::new(),
             confirm: None,
             start_at: None,
             stop_at: None,
@@ -693,16 +684,6 @@ impl App {
                 Outcome::Close => self.schedule_dialog = None,
             }
         }
-        if let Some(dialog) = &mut self.rules_dialog {
-            match dialog.show(ctx) {
-                Outcome::Open => {}
-                Outcome::Ok(rows) => {
-                    self.rules_dialog = None;
-                    self.save_rules(rows);
-                }
-                Outcome::Close => self.rules_dialog = None,
-            }
-        }
         if let Some(asked) = &self.confirm {
             let (title, text) = asked.text();
             if let Some(yes) = dialogs::confirm(ctx, title, text)
@@ -856,24 +837,6 @@ impl App {
             let start = !self.recording();
             self.schedule_dialog = Some(ScheduleDialog::new(start, Local::now().naive_local()));
         }
-    }
-
-    /// [운행 횟수 · 교대 설정] 저장 (원본 【6-20-4】): 운행 횟수 0인 노선은 규칙을 지운다
-    fn save_rules(&mut self, rows: Vec<(String, usize, usize)>) {
-        for (name, trips, shift) in rows {
-            let at = self.rules.iter().position(|(n, _)| *n == name);
-            match (at, trips) {
-                (Some(i), 0) => {
-                    self.rules.remove(i);
-                }
-                (Some(i), _) => self.rules[i].1 = (trips, shift),
-                (None, 0) => {}
-                (None, _) => self.rules.push((name, (trips, shift))),
-            }
-        }
-        self.send(Command::SetRules(self.rules.iter().cloned().collect()));
-        self.save_config();
-        self.note("운행 횟수 · 교대 설정을 저장했습니다.");
     }
 
     /// 실행 시 자동 기록 시작 (원본 【6-28】): 첫 노선 준비 뒤 한 번, 키가 있을 때만
@@ -1188,24 +1151,8 @@ impl App {
         if ui.button(MENU_SETTINGS[1]).clicked() {
             self.interval_dialog = Some(IntervalDialog::new(self.config.refresh_interval));
         }
-        // 체크한 노선이 없으면 정할 노선이 없다: 잠근다 (D090)
-        let rules = ui
-            .add_enabled(
-                !self.config.selected.is_empty(),
-                egui::Button::new(MENU_SETTINGS[2]),
-            )
-            .on_disabled_hover_text("왼쪽 노선 목록에서 노선을 먼저 체크하세요");
-        if rules.clicked() {
-            let names: Vec<String> = self
-                .config
-                .selected
-                .iter()
-                .map(|(_, n)| n.clone())
-                .collect();
-            self.rules_dialog = Some(RulesDialog::new(&names, &self.rules));
-        }
         // 테마는 위 설정들과 같은 묶음 (D075)
-        ui.menu_button(MENU_SETTINGS[5], |ui| {
+        ui.menu_button(MENU_SETTINGS[4], |ui| {
             for (label, theme) in MENU_THEME {
                 if tick(ui, self.config.theme == theme, label, true).clicked() {
                     self.config.theme = theme;
@@ -1215,7 +1162,7 @@ impl App {
             }
         });
         ui.separator();
-        if tick(ui, self.config.source_sheet, MENU_SETTINGS[3], false).clicked() {
+        if tick(ui, self.config.source_sheet, MENU_SETTINGS[2], false).clicked() {
             self.config.source_sheet = !self.config.source_sheet;
             let on = self.config.source_sheet;
             self.send(Command::SetSourceSheet(on));
@@ -1227,7 +1174,7 @@ impl App {
         let autostart = self.config.autostart && self.has_key();
         let has_key = self.has_key();
         let toggled = ui
-            .add_enabled_ui(has_key, |ui| tick(ui, autostart, MENU_SETTINGS[4], false))
+            .add_enabled_ui(has_key, |ui| tick(ui, autostart, MENU_SETTINGS[3], false))
             .inner
             .clicked();
         if toggled {
@@ -1936,7 +1883,7 @@ mod tests {
     const ROUTE_PANEL: &str = "지도 왼쪽 노선 목록";
 
     /// v1.60 메뉴 항목 → 새 메뉴 (F11 "v1.60에서 쓸 수 있던 것은 새 메뉴에서 찾을 수 있다")
-    const OLD_TO_NEW: [(&str, &str, &str); 14] = [
+    const OLD_TO_NEW: [(&str, &str, &str); 13] = [
         ("[메뉴] 인증키 입력", "설정", "인증키 입력"),
         ("[메뉴] 갱신주기 입력", "설정", "갱신주기 입력"),
         ("[메뉴] 기록 시작", "기록", "기록 시작"),
@@ -1953,7 +1900,6 @@ mod tests {
             "실행 시 자동 기록 시작",
         ),
         ("[노선목록]", ROUTE_PANEL, ""),
-        ("[운행 횟수 · 교대 설정]", "설정", "운행 횟수 · 교대 설정"),
         ("[노선도 선택]", ROUTE_PANEL, ""),
         ("[테마] 라이트모드", "설정", "라이트모드"),
         ("[테마] 다크모드", "설정", "다크모드"),

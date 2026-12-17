@@ -43,7 +43,7 @@ pub fn lines(update: &Update) -> Vec<String> {
         } => vec![
             format!("[파일] 완료 전환: {}", file_name(done)),
             match analysis {
-                Ok(count) => format!("[분석] 노선 분석 탭 추가 (불법 {count}회)"),
+                Ok(()) => "[분석] 노선 분석 탭 추가".to_owned(),
                 Err(e) => format!("[경고] 분석 실패: {e} → 완료 파일에는 원자료만 남습니다."),
             },
             format!("[파일] 실시간 기록파일 변경: {}", file_name(live)),
@@ -216,7 +216,7 @@ mod tests {
         let write_error = Recorder::new(&missing, "간선_650", now, None)
             .save(now)
             .expect_err("없는 폴더");
-        let analyze_error = analyze(Vec::new(), &[], &HashMap::new()).expect_err("빈 기록");
+        let analyze_error = analyze(Vec::new(), &[]).expect_err("빈 기록");
         let mut route = Route::default();
         route.name = "110A고려대".into();
         route.corp = "대진여객".into();
@@ -275,7 +275,7 @@ mod tests {
             Update::Completed {
                 done: PathBuf::from("대진여객운행기록_20261208_완료.xlsx"),
                 live: PathBuf::from("대진여객운행기록_20261209_030000.xlsx"),
-                analysis: Ok(3),
+                analysis: Ok(()),
             },
             Update::CompleteFailed(std::io::Error::other("사용 중")),
             Update::Completed {
@@ -357,7 +357,7 @@ mod tests {
             all[20],
             [
                 "[파일] 완료 전환: 대진여객운행기록_20261208_완료.xlsx",
-                "[분석] 노선 분석 탭 추가 (불법 3회)",
+                "[분석] 노선 분석 탭 추가",
                 "[파일] 실시간 기록파일 변경: 대진여객운행기록_20261209_030000.xlsx",
             ]
         );
@@ -369,7 +369,7 @@ mod tests {
             all[22],
             [
                 "[파일] 완료 전환: x_완료.xlsx",
-                "[경고] 분석 실패: 원본 엑셀에 정해진 조건에 맞는 데이터가 한 건도 없습니다. → 완료 파일에는 원자료만 남습니다.",
+                "[경고] 분석 실패: 원본 엑셀에 데이터가 한 건도 없습니다. → 완료 파일에는 원자료만 남습니다.",
                 "[파일] 실시간 기록파일 변경: y.xlsx",
             ]
         );

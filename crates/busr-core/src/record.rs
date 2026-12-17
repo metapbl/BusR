@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{NaiveDate, NaiveDateTime};
 
-use crate::analyze::{Analysis, AnalyzeError, RouteRules, analyze};
+use crate::analyze::{Analysis, AnalyzeError, analyze};
 use crate::day::{business_day, business_day_of, done_path, live_name};
 use crate::xlsx::{Record, Source, write_live};
 
@@ -45,8 +45,8 @@ impl std::error::Error for SaveError {
 #[derive(Debug)]
 pub struct Done {
     pub path: PathBuf,
-    /// 노선 분석 탭의 불법 횟수. 분석이 실패하면 원자료 탭만 썼다
-    pub analysis: Result<usize, AnalyzeError>,
+    /// 노선 분석 탭을 넣었는가. 분석이 실패하면 원자료 탭만 썼다
+    pub analysis: Result<(), AnalyzeError>,
 }
 
 /// 기록과 실시간 파일. 기록은 저장에 실패해도 메모리에 남아 다음 저장 때 함께 쓴다 (D047).
@@ -111,12 +111,12 @@ impl Recorder {
     }
 
     /// 지난 영업일 기록이 있으면 `_완료` 한 파일을 만들고 새 실시간 파일로 넘어간다 (원본 【6-38】, D092).
-    /// `_완료`: 출처, `YYYY-MM-DD 전체데이터(시간순)`, 누락 관찰, 노선 분석 탭(`rules`). 분석이 실패하면 원자료 탭만.
+    /// `_완료`: 출처, `YYYY-MM-DD 전체데이터(시간순)`, 누락 관찰, 노선 분석 탭. 분석이 실패하면 원자료 탭만.
     /// 다 쓴 뒤 실시간 파일을 지운다. 이어서 [`save`](Self::save)를 불러 새 실시간 파일을 만든다.
     ///
     /// # Errors
     /// 실시간 파일이 열려 있어 옮기지 못함, 쓰기·이름 바꾸기 실패. 아무것도 바꾸지 않으므로 다음 저장 때 다시 시도한다 (D047).
-    pub fn rollover(&mut self, now: NaiveDateTime, rules: &RouteRules) -> io::Result<Option<Done>> {
+    pub fn rollover(&mut self, now: NaiveDateTime) -> io::Result<Option<Done>> {
         let today = business_day_of(now);
         let new: BTreeSet<NaiveDate> = self
             .records
@@ -137,7 +137,6 @@ impl Recorder {
         let analysis = analyze(
             records.iter().map(|&r| r.clone()).collect(),
             &observed.iter().map(|&r| r.clone()).collect::<Vec<_>>(),
-            rules,
         );
         // 실시간 파일을 먼저 옆으로 옮긴다: 엑셀이 열고 있으면 여기서 실패해 아무것도 바꾸지 않는다
         let name = self.live.file_name().unwrap_or_default().to_string_lossy();
@@ -169,7 +168,7 @@ impl Recorder {
         self.saved = usize::MAX; // 새 실시간 파일은 기록이 없어도 만든다 (원본: 빈 오늘 시트)
         Ok(Some(Done {
             path: done,
-            analysis: analysis.map(|a| a.illegal),
+            analysis: analysis.map(|_| ()),
         }))
     }
 

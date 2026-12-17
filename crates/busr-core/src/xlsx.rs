@@ -1,4 +1,4 @@
-//! 엑셀 읽기·쓰기 (원본 【5-A】 `read_data_sheets`, `format_route_sheet`, 대진여객운행분석기 v2.4와 같다).
+//! 엑셀 읽기·쓰기 (`read_data_sheets`, `format_route_sheet`는 서울버스운행분석기 v1.0과 같다).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -289,26 +289,25 @@ impl Style {
     }
 }
 
-fn style(j: usize, row: &mut [Option<Style>; 8]) -> &mut Style {
+fn style(j: usize, row: &mut [Option<Style>; 7]) -> &mut Style {
     row[j].get_or_insert_with(Style::default)
 }
 
 /// 노선 탭 하나의 칸별 서식 (원본 `format_route_sheet`, `apply_medium_border`). `None`은 손대지 않은 칸.
-fn sheet_styles(sheet: &RouteSheet) -> Vec<[Option<Style>; 8]> {
-    let last_col = if sheet.judge { 8 } else { 7 };
+fn sheet_styles(sheet: &RouteSheet) -> Vec<[Option<Style>; 7]> {
+    let last_col = 7;
     let header = Style {
         bold: true,
         fill: Some(HEADER_FILL),
         ..Style::default()
     };
-    let mut grid: Vec<[Option<Style>; 8]> = vec![Default::default(); sheet.rows.len() + 1];
+    let mut grid: Vec<[Option<Style>; 7]> = vec![Default::default(); sheet.rows.len() + 1];
     for c in &mut grid[0][..last_col] {
         *c = Some(header.clone());
     }
-    let (mut start, mut car_count, mut trip) = (1, 0, 0);
+    let (mut start, mut trip) = (1, 0);
     for (idx, r) in sheet.rows.iter().enumerate() {
         let i = idx + 1;
-        car_count += 1;
         for (j, c) in grid[i][..last_col].iter_mut().enumerate() {
             *c = Some(Style {
                 right: j >= 6,
@@ -337,13 +336,6 @@ fn sheet_styles(sheet: &RouteSheet) -> Vec<[Option<Style>; 8]> {
                 style(j, row).fill = fill;
             }
         }
-        let short = sheet.short_cars.contains(&r.car);
-        if !short && sheet.limit.is_some_and(|l| car_count == l - 1) {
-            // 원본은 판정 없는 탭에서도 H열까지 그린다
-            for j in 0..8 {
-                style(j, row).border[3] = Some(FormatBorder::Thin);
-            }
-        }
         if sheet.rows.get(idx + 1).is_none_or(|x| x.car != r.car) {
             for j in 0..last_col {
                 style(j, &mut grid[start]).border[2] = Some(FormatBorder::Medium);
@@ -354,13 +346,12 @@ fn sheet_styles(sheet: &RouteSheet) -> Vec<[Option<Style>; 8]> {
                 style(last_col - 1, row).border[1] = Some(FormatBorder::Medium);
             }
             start = i + 1;
-            car_count = 0;
         }
     }
     grid
 }
 
-/// 분석 결과를 노선별 탭으로 쓴다 (원본 【5-A】 v2.4). `widths`는 첫 데이터 시트의 열 폭.
+/// 분석 결과를 노선별 탭으로 쓴다 (서울 v1.0). `widths`는 첫 데이터 시트의 열 폭.
 fn write_route_sheets(
     wb: &mut Workbook,
     analysis: &Analysis,
@@ -386,8 +377,8 @@ fn write_route_sheets(
                 };
             }
         }
-        // F2:H(판정 없으면 G)마지막 행
-        let (last_row, last_col) = (row_num(sheet.rows.len())?, if sheet.judge { 7 } else { 6 });
+        // F2:G마지막 행
+        let (last_row, last_col) = (row_num(sheet.rows.len())?, 6);
         let white = Format::new()
             .set_pattern(FormatPattern::Solid)
             .set_background_color(0xFF_FF_FF);
@@ -397,41 +388,21 @@ fn write_route_sheets(
             last_row,
             last_col,
             &ConditionalFormatFormula::new()
-                .set_rule(r#"OR($G2="교대", $G2="운행 끝", $G2="바퀴 수 미달")"#)
+                .set_rule(r#"$G2="운행 끝""#)
                 .set_stop_if_true(true)
                 .set_format(white),
         )?;
-        if sheet.judge {
-            let illegal = Format::new()
-                .set_pattern(FormatPattern::Solid)
-                .set_background_color(0xC0_00_00)
-                .set_font_color(0xFF_FF_FF)
-                .set_bold();
-            ws.add_conditional_format(
-                1,
-                5,
-                last_row,
-                7,
-                &ConditionalFormatFormula::new()
-                    .set_rule(r#"$H2="불법""#)
-                    .set_stop_if_true(true)
-                    .set_format(illegal),
-            )?;
-        }
         for &(col, w) in widths {
             set_width(ws, col, w)?;
         }
         set_width(ws, 1, 18.0)?; // 기록 프로그램(운행시작/종료 18 고정)과 같은 폭, "운행시작 (n회)" 표시 공간
-        // 정류소 순번("… · 23번째")·"판정 불가"가 잘리지 않는 폭 (D093)
+        // 정류소 순번("… · 23번째")이 잘리지 않는 폭 (DBR D093)
         let stop = widths
             .iter()
             .find(|&&(c, _)| c == 2)
             .map_or(0.0, |&(_, w)| w);
         set_width(ws, 2, stop.max(42.0))?;
-        set_width(ws, 6, 13.0)?; // "바퀴 수 미달"이 잘리지 않는 폭
-        if sheet.judge {
-            set_width(ws, 7, 10.0)?;
-        }
+        set_width(ws, 6, 13.0)?; // v1.0과 같은 폭
         if sheet.rows.iter().any(crate::analyze::is_missing) {
             // 누락 행 근처의 다른 수식에 초록 삼각형이 뜨지 않게
             ws.ignore_error_range(1, 5, last_row, last_col, IgnoreError::FormulaDiffers)?;
@@ -454,7 +425,7 @@ pub fn write_live(
     path: &Path,
 ) -> Result<(), rust_xlsxwriter::XlsxError> {
     let mut wb = Workbook::new();
-    // 첫 데이터 시트의 열 폭: 분석 탭이 이어받는다 (원본 v2.4는 원본 파일의 열 폭을 복사)
+    // 첫 데이터 시트의 열 폭: 분석 탭이 이어받는다 (v1.0은 원본 파일의 첫 데이터 시트 열 폭을 복사)
     let mut first_widths: Vec<(u16, f64)> = Vec::new();
     if let Some(src) = source {
         write_source_sheet(&mut wb, src)?;

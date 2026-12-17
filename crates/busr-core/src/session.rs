@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use chrono::{NaiveDateTime, TimeDelta};
 
-use crate::analyze::{AnalyzeError, RouteRules};
+use crate::analyze::AnalyzeError;
 use crate::api::{Client, KeyCheck};
 use crate::config::{Config, ConfigError};
 use crate::day::file_tag;
@@ -50,8 +50,6 @@ pub enum Command {
     SetInterval(u64),
     /// 엑셀 출처 표시 시트. 다음 저장부터 (원본 【6-25】)
     SetSourceSheet(bool),
-    /// 노선별 운행 횟수·교대 회차. 다음 분석부터
-    SetRules(RouteRules),
     /// 시작 예약 시각, `None`이면 취소 (원본 【6-44】【6-45】)
     ScheduleStart(Option<NaiveDateTime>),
     /// 중지 예약 시각, `None`이면 취소 (원본 【6-46】【6-47】)
@@ -88,11 +86,11 @@ pub enum Update {
     Stopped,
     SaveFailed(SaveError),
     /// 완료 전환 (원본 "완료 전환: {파일}") 뒤 새 실시간 파일 ("실시간 기록파일 변경").
-    /// `analysis`: `_완료`에 넣은 노선 분석 탭의 불법 횟수, 실패면 원자료 탭만 (D092)
+    /// `analysis`: `_완료`에 노선 분석 탭을 넣었는가, 실패면 원자료 탭만 (DBR D092)
     Completed {
         done: PathBuf,
         live: PathBuf,
-        analysis: Result<usize, AnalyzeError>,
+        analysis: Result<(), AnalyzeError>,
     },
     /// 완료 전환 실패. 다음 저장 때 다시 시도한다 (D047)
     CompleteFailed(io::Error),
@@ -143,7 +141,6 @@ pub struct Settings {
     pub program: String,
     pub interval: u64,
     pub source_sheet: bool,
-    pub rules: RouteRules,
 }
 
 pub type Clock = Box<dyn Fn() -> NaiveDateTime + Send>;
@@ -252,7 +249,6 @@ impl Session {
             }
             Command::SetInterval(v) => self.settings.interval = v,
             Command::SetSourceSheet(on) => self.settings.source_sheet = on,
-            Command::SetRules(rules) => self.settings.rules = rules,
             Command::ScheduleStart(at) => self.start_at = at,
             Command::ScheduleStop(at) => self.stop_at = at,
             Command::SaveConfig(path, config) => {
@@ -408,7 +404,7 @@ impl Session {
     /// 원본 【6-36】【6-38】: 완료 전환 뒤 저장.
     fn auto_save(&mut self, recorder: &mut Recorder, now: NaiveDateTime) {
         recorder.source = self.source();
-        match recorder.rollover(now, &self.settings.rules) {
+        match recorder.rollover(now) {
             Ok(Some(done)) => self.send(Update::Completed {
                 done: done.path,
                 live: recorder.live_path().to_owned(),

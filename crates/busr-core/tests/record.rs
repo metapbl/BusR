@@ -3,7 +3,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use busr_core::analyze::RouteRules;
 use busr_core::record::{Recorder, SaveError};
 use busr_core::xlsx::{Record, SOURCE_SHEET, Source, column_widths, read_done};
 use calamine::{Data, FillPattern, Reader, Xlsx, open_workbook};
@@ -152,7 +151,7 @@ fn record_rollover_matches_python() {
     rec.save(at("2026-12-09 10:00:00")).unwrap();
 
     let done = rec
-        .rollover(at("2026-12-09 10:00:05"), &RouteRules::new())
+        .rollover(at("2026-12-09 10:00:05"))
         .unwrap()
         .unwrap()
         .path;
@@ -178,11 +177,7 @@ fn record_rollover_matches_python() {
         sheets(rec.live_path()),
         sheets(&fixture("live/live_empty.xlsx"))
     );
-    assert!(
-        rec.rollover(at("2026-12-09 10:00:10"), &RouteRules::new())
-            .unwrap()
-            .is_none()
-    );
+    assert!(rec.rollover(at("2026-12-09 10:00:10")).unwrap().is_none());
 }
 
 #[test]
@@ -194,7 +189,7 @@ fn record_rollover_never_overwrites_done() {
     rec.push(record(RECORDS[0]));
     rec.save(at("2026-12-09 10:00:00")).unwrap();
     let done = rec
-        .rollover(at("2026-12-09 10:00:05"), &RouteRules::new())
+        .rollover(at("2026-12-09 10:00:05"))
         .unwrap()
         .unwrap()
         .path;
@@ -211,7 +206,7 @@ fn record_rollover_without_live_file_keeps_past_days_only() {
         rec.push(record(r));
     }
     let done = rec
-        .rollover(at("2026-12-09 10:00:00"), &RouteRules::new())
+        .rollover(at("2026-12-09 10:00:00"))
         .unwrap()
         .unwrap()
         .path;
@@ -251,7 +246,7 @@ fn record_observed_sheet_follows_business_day() {
     // 영업일이 바뀌는 갱신에서 닫힌 도착 누락은 아직 저장 전이다
     rec.push_observed(obs("2026-12-09 02:59:00"));
     let done = rec
-        .rollover(at("2026-12-09 10:00:00"), &RouteRules::new())
+        .rollover(at("2026-12-09 10:00:00"))
         .unwrap()
         .unwrap()
         .path;
@@ -300,12 +295,8 @@ fn record_rollover_writes_one_day_file() {
     rec.save(at("2026-12-09 02:00:00")).unwrap();
     let live = rec.live_path().to_owned();
     rec.push(record(RECORDS[3]));
-    let rules: RouteRules = [("143", (1, 0))].map(|(r, v)| (r.to_owned(), v)).into();
-    let done = rec
-        .rollover(at("2026-12-09 03:00:30"), &rules)
-        .unwrap()
-        .unwrap();
-    assert_eq!(done.analysis.unwrap(), 0);
+    let done = rec.rollover(at("2026-12-09 03:00:30")).unwrap().unwrap();
+    assert!(done.analysis.is_ok());
     assert_eq!(
         names(&done.path),
         [SOURCE_SHEET, "2026-12-08 전체데이터(시간순)", "143", "1113"]
@@ -335,20 +326,17 @@ fn record_rollover_writes_one_day_file() {
 
 #[test]
 fn record_rollover_analysis_failure_keeps_raw_tabs() {
-    // 모든 차량이 운행 횟수를 넘어 분석할 기록이 없음 → 원자료 탭만 남기고 분석 실패를 알린다
+    // 차량번호가 없는 기록뿐이라 분석할 기록이 없음(v1.0도 버림) → 원자료 탭만 남기고 분석 실패를 알린다
     let dir = temp_dir("record-analysis-fail");
     let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 02:00:00"), None);
     for r in &RECORDS[..3] {
-        rec.push(record(*r));
+        rec.push(Record {
+            car: String::new(),
+            ..record(*r)
+        });
     }
     rec.save(at("2026-12-09 02:00:00")).unwrap();
-    let rules: RouteRules = [("143", (0, 0)), ("1113", (0, 0))]
-        .map(|(r, v)| (r.to_owned(), v))
-        .into();
-    let done = rec
-        .rollover(at("2026-12-09 03:00:30"), &rules)
-        .unwrap()
-        .unwrap();
+    let done = rec.rollover(at("2026-12-09 03:00:30")).unwrap().unwrap();
     assert!(done.analysis.is_err());
     assert_eq!(names(&done.path), ["2026-12-08 전체데이터(시간순)"]);
     assert_eq!(read_done(&done.path).unwrap().0.len(), 3);
@@ -398,15 +386,12 @@ fn record_rollover_rename_failure_retries_next_time() {
     rec.save(at("2026-12-09 10:00:00")).unwrap();
     let live = rec.live_path().to_owned();
     let guard = lock(&live);
-    assert!(
-        rec.rollover(at("2026-12-09 10:00:05"), &RouteRules::new())
-            .is_err()
-    );
+    assert!(rec.rollover(at("2026-12-09 10:00:05")).is_err());
     assert_eq!(rec.live_path(), live);
     assert_eq!(rec.records().len(), 1);
     drop(guard);
     let done = rec
-        .rollover(at("2026-12-09 10:00:10"), &RouteRules::new())
+        .rollover(at("2026-12-09 10:00:10"))
         .unwrap()
         .unwrap()
         .path;

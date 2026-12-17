@@ -1,34 +1,29 @@
-//! `_완료`의 노선 분석 탭이 대진여객운행분석기 v2.4 결과(`fixtures/analysis/*_분석완료.xlsx`)와 셀 단위로 같은지 (D004, D092).
+//! `_완료`의 노선 분석 탭이 서울버스운행분석기 v1.0 결과(`fixtures/analysis/*_분석완료.xlsx`)와 셀 단위로 같은지 (D004).
+//! 기준 파일은 `tools/make_analysis_golden.py`가 만든다(차량번호가 있어 커밋하지 않음, 이 PC에서만).
 
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
-use busr_core::analyze::{Cell, RouteRules, analyze};
+use busr_core::analyze::{Cell, analyze};
 use busr_core::xlsx::{column_widths, read_done, sheet_xml, write_live, zip_text};
 use calamine::{BorderStyle, Data, FillPattern, Reader, Style, Xlsx, open_workbook};
 use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 
+/// 기준 파일 이름 앞부분: 650 평일·토·일, 9401 평일, 두 노선을 합친 다중 노선
+const DAYS: [&str; 5] = [
+    "운행기록_간선_650_20261125",
+    "운행기록_간선_650_20261205",
+    "운행기록_간선_650_20261129",
+    "운행기록_광역_9401_20260924",
+    "운행기록_간선_650_외1_20261125",
+];
+
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/analysis")
         .join(name)
-}
-
-/// 기준 파일을 만들 때 쓴 v2.4 규칙 = 기록 프로그램 기본값 (하루 운행 횟수, 교대 회차)
-fn default_rules() -> RouteRules {
-    [
-        ("110A고려대", (6, 3)),
-        ("110B국민대", (6, 3)),
-        ("143", (4, 2)),
-        ("162", (6, 3)),
-        ("1020", (10, 5)),
-        ("1113", (14, 7)),
-    ]
-    .into_iter()
-    .map(|(r, v)| (r.to_owned(), v))
-    .collect()
 }
 
 /// 기준 파일의 시트별 칸 (수식이 있으면 수식, 없으면 값)
@@ -62,13 +57,11 @@ fn golden(path: &Path) -> Vec<(String, Vec<Vec<Cell>>)> {
 }
 
 #[test]
-#[ignore = "대진 v2.4 기준 파일 — busr 서울 v1.0 기준으로 바꿈 (계획 1 작업 6·7)"]
-fn analyze_values_match_v24_golden() {
-    for (day, illegal) in [("20261202", 1), ("20261205", 30), ("20261206", 2)] {
-        let (records, _) =
-            read_done(&fixture(&format!("대진여객운행기록_{day}_완료.xlsx"))).unwrap();
-        let got = analyze(records, &[], &default_rules()).unwrap();
-        let want = golden(&fixture(&format!("대진여객운행기록_{day}_분석완료.xlsx")));
+fn analyze_values_match_v10_golden() {
+    for day in DAYS {
+        let (records, _) = read_done(&fixture(&format!("{day}_완료.xlsx"))).unwrap();
+        let got = analyze(records, &[]).unwrap();
+        let want = golden(&fixture(&format!("{day}_분석완료.xlsx")));
         let names: Vec<_> = got.sheets.iter().map(|s| s.name.as_str()).collect();
         let want_names: Vec<_> = want.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, want_names, "{day} 시트 순서");
@@ -79,30 +72,11 @@ fn analyze_values_match_v24_golden() {
                 assert_eq!(a, b, "{day} {name} {}행", r + 1);
             }
         }
-        assert_eq!(got.illegal, illegal, "{day} 불법 횟수");
     }
 }
 
-#[test]
-#[ignore = "대진 v2.4 기준 파일 — busr 서울 v1.0 기준으로 바꿈 (계획 1 작업 6·7)"]
-fn analyze_values_route_without_trip_count_has_no_h_column() {
-    let (records, _) = read_done(&fixture("대진여객운행기록_20261202_완료.xlsx")).unwrap();
-    let mut rules = default_rules();
-    rules.remove("143");
-    let got = analyze(records, &[], &rules).unwrap();
-    let sheet = got.sheets.iter().find(|s| s.name == "143").unwrap();
-    assert!(!sheet.judge && sheet.short_cars.is_empty());
-    assert!(sheet.cells().iter().all(|row| row.len() == 7));
-    assert!(
-        got.sheets
-            .iter()
-            .filter(|s| s.name != "143")
-            .all(|s| s.cells()[0].len() == 8)
-    );
-}
-
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dbr-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("busr-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("임시 폴더");
     dir
@@ -262,22 +236,16 @@ fn conditional_formats(path: &Path, sheet: &str) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "대진 v2.4 기준 파일 — busr 서울 v1.0 기준으로 바꿈 (계획 1 작업 6·7)"]
-fn analyze_format_matches_v24_golden() {
+fn analyze_format_matches_v10_golden() {
     let dir = temp_dir("analyze-format");
-    for (day, illegal) in [("20261202", 1), ("20261205", 30), ("20261206", 2)] {
+    for day in DAYS {
         // 기록 프로그램처럼 원자료 탭 뒤에 분석 탭을 쓴다 (열 폭은 원자료 탭에서)
-        let (records, _) =
-            read_done(&fixture(&format!("대진여객운행기록_{day}_완료.xlsx"))).unwrap();
-        let analysis = analyze(records.clone(), &[], &default_rules()).unwrap();
-        assert_eq!(analysis.illegal, illegal, "{day} 불법 횟수");
-        let out = dir.join(format!("대진여객운행기록_{day}_완료.xlsx"));
-        let data = vec![(
-            format!("{day} 전체데이터(시간순)"),
-            records.iter().collect(),
-        )];
+        let (records, _) = read_done(&fixture(&format!("{day}_완료.xlsx"))).unwrap();
+        let analysis = analyze(records.clone(), &[]).unwrap();
+        let out = dir.join(format!("{day}_완료.xlsx"));
+        let data = vec![("전체데이터(시간순)".to_owned(), records.iter().collect())];
         write_live(&data, &[], Some(&analysis), None, &out).unwrap();
-        let want = fixture(&format!("대진여객운행기록_{day}_분석완료.xlsx"));
+        let want = fixture(&format!("{day}_분석완료.xlsx"));
 
         let (got_cells, want_cells) = (golden(&out), golden(&want));
         assert_eq!(got_cells.len(), want_cells.len() + 1, "{day} 시트 수");
@@ -299,12 +267,9 @@ fn analyze_format_matches_v24_golden() {
                     p.1 + 1
                 );
             }
-            // C(정류소 순번)·H(판정 불가)는 넓혔다 (D093)
-            let other = |w: Vec<(u16, f64)>| {
-                w.into_iter()
-                    .filter(|(c, _)| ![2, 7].contains(c))
-                    .collect::<Vec<_>>()
-            };
+            // C(정류소 순번 "· n번째")는 넓혔다 (DBR D093)
+            let other =
+                |w: Vec<(u16, f64)>| w.into_iter().filter(|(c, _)| *c != 2).collect::<Vec<_>>();
             assert_eq!(
                 other(column_widths(&out, name).unwrap()),
                 other(column_widths(&want, name).unwrap()),
@@ -320,7 +285,7 @@ fn analyze_format_matches_v24_golden() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-// ── 누락 행 (D093) ──
+// ── 누락 행 (DBR D093) ──
 
 fn rec(time: &str, kind: &str, stop: &str) -> busr_core::xlsx::Record {
     busr_core::xlsx::Record {
@@ -332,33 +297,25 @@ fn rec(time: &str, kind: &str, stop: &str) -> busr_core::xlsx::Record {
     }
 }
 
-fn rules(trips: usize) -> RouteRules {
-    [("R".to_owned(), (trips, 0))].into()
-}
+/// (A, B, C) 열, G 칸
+type View = (Vec<(String, String, String)>, Vec<Cell>);
 
-/// (A, B, C) 열, G·H 칸, 불법 횟수
-type View = (Vec<(String, String, String)>, Vec<Vec<Cell>>, usize);
-
-/// 차량 C1의 (A, B, C) 열과 G·H 칸
-fn view(
-    records: Vec<busr_core::xlsx::Record>,
-    observed: &[busr_core::xlsx::Record],
-    trips: usize,
-) -> View {
-    let got = analyze(records, observed, &rules(trips)).expect("분석");
+/// 차량 C1의 (A, B, C) 열과 G 칸
+fn view(records: Vec<busr_core::xlsx::Record>, observed: &[busr_core::xlsx::Record]) -> View {
+    let got = analyze(records, observed).expect("분석");
     let sheet = &got.sheets[0];
     let rows = sheet
         .rows
         .iter()
         .map(|r| (r.time.clone(), r.kind.clone(), r.stop.clone()))
         .collect();
-    let gh = sheet
+    let g = sheet
         .cells()
         .into_iter()
         .skip(1)
-        .map(|row| row[6..].to_vec())
+        .map(|row| row[6].clone())
         .collect();
-    (rows, gh, got.illegal)
+    (rows, g)
 }
 
 fn t(s: &str) -> String {
@@ -370,13 +327,13 @@ fn row3(a: &str, b: &str, c: &str) -> (String, String, String) {
 }
 
 #[test]
-fn missing_arrival_without_observation_cannot_be_judged() {
+fn missing_arrival_without_observation_is_unknown() {
     let records = vec![
         rec(&t("08:00"), "운행시작", "A (01001)"),
         rec(&t("10:00"), "운행시작", "A (01001)"),
         rec(&t("12:00"), "운행종료", "F (01006)"),
     ];
-    let (rows, gh, illegal) = view(records, &[], 2);
+    let (rows, g) = view(records, &[]);
     assert_eq!(
         rows,
         [
@@ -384,31 +341,26 @@ fn missing_arrival_without_observation_cannot_be_judged() {
             row3("도착 API 누락", "운행종료", ""),
             row3(&t("10:00"), "운행시작", "A (01001)"),
             row3(&t("12:00"), "운행종료", "F (01006)"),
-        ],
-        "바퀴 수 미달·차량 빠짐 없이 4행"
+        ]
     );
     assert_eq!(
-        gh[0][0],
+        g[0],
         Cell::Formula(r#"IF(E3<>E2, "운행 끝", "확인 불가")"#.into())
     );
     assert_eq!(
-        gh[1][0],
+        g[1],
         Cell::Formula(r#"IF(E4<>E3, "운행 끝", "확인 불가")"#.into())
     );
-    let Cell::Formula(h) = &gh[1][1] else {
-        panic!()
-    };
-    assert!(h.contains(r#"IF(G3="확인 불가", "판정 불가""#), "{h}");
     assert_eq!(
-        gh[2][0],
+        g[2],
         Cell::Formula(r#"IF(E5<>E4, "운행 끝", INT((A5-A4)*1440))"#.into())
     );
-    assert_eq!(illegal, 0);
+    assert_eq!(g[3], Cell::Text("운행 끝".into()));
 }
 
 #[test]
-fn missing_arrival_filled_from_observation_is_judged() {
-    // 08:00 출발 → 09:55 마지막 본 3번째 정류소 → 10:00 다음 출발: 운행 115분 뒤 5분 휴식이라 불법
+fn missing_arrival_filled_from_observation() {
+    // 08:00 출발 → 09:55 마지막 본 3번째 정류소 → 10:00 다음 출발
     let records = vec![
         rec(&t("08:00"), "운행시작", "A (01001)"),
         rec(&t("10:00"), "운행시작", "A (01001)"),
@@ -419,22 +371,17 @@ fn missing_arrival_filled_from_observation_is_judged() {
         rec(&t("09:30"), "도착 누락", "B (01002) · 2번째"),
         rec(&t("09:55"), "도착 누락", "C (01003) · 3번째"),
     ];
-    let (rows, gh, illegal) = view(records, &observed, 2);
+    let (rows, g) = view(records, &observed);
     assert_eq!(rows[1], row3(&t("09:55"), "운행종료", "C (01003) · 3번째"));
     assert_eq!(
-        gh[1][0],
+        g[1],
         Cell::Formula(r#"IF(E4<>E3, "운행 끝", INT((A4-A3)*1440))"#.into())
     );
-    let Cell::Formula(h) = &gh[1][1] else {
-        panic!()
-    };
-    assert!(!h.contains("판정 불가"), "정식 판정: {h}");
-    assert_eq!(illegal, 1);
 }
 
 #[test]
-fn missing_departure_row_and_certain_illegal() {
-    // 도착→도착: 출발 행을 넣는다. 그 뒤 11:00 도착은 앞 운행시간을 몰라도 5분 휴식이면 불법 확정
+fn missing_departure_row() {
+    // 도착→도착: 출발 행을 넣고, 그 앞뒤 시간은 확인 불가
     let records = vec![
         rec(&t("08:00"), "운행시작", "A (01001)"),
         rec(&t("09:00"), "운행종료", "F (01006)"),
@@ -442,36 +389,34 @@ fn missing_departure_row_and_certain_illegal() {
         rec(&t("11:05"), "운행시작", "A (01001)"),
         rec(&t("12:00"), "운행종료", "F (01006)"),
     ];
-    let (rows, gh, illegal) = view(records, &[], 3);
+    let (rows, g) = view(records, &[]);
     assert_eq!(rows[2], row3("출발 API 누락", "운행시작", ""));
     assert_eq!(rows.len(), 6);
-    let Cell::Formula(h) = &gh[3][1] else {
-        panic!()
-    };
-    assert!(
-        h.contains(r#"IF(G4="확인 불가", IF(G5 < 10, "불법", "판정 불가")"#),
-        "{h}"
+    assert_eq!(
+        g[1],
+        Cell::Formula(r#"IF(E4<>E3, "운행 끝", "확인 불가")"#.into())
     );
-    assert_eq!(illegal, 1);
+    assert_eq!(
+        g[2],
+        Cell::Formula(r#"IF(E5<>E4, "운행 끝", "확인 불가")"#.into())
+    );
+    assert_eq!(
+        g[3],
+        Cell::Formula(r#"IF(E6<>E5, "운행 끝", INT((A6-A5)*1440))"#.into())
+    );
 }
 
 #[test]
-#[ignore = "대진 v2.4 기준 파일 — busr 서울 v1.0 기준으로 바꿈 (계획 1 작업 6·7)"]
-fn missing_rows_in_real_days_keep_cars() {
-    // 실제 기록(누락 포함 원본)의 출발→출발 6곳: 차량이 빠지지 않고 도착 API 누락 행이 들어간다
-    let mut total = 0;
-    for (day, want) in [("20261202", 3), ("20261205", 2), ("20261206", 1)] {
-        let path = fixture(&format!("missing/대진여객운행기록_{day}_완료.xlsx"));
-        let (records, _) = read_done(&path).unwrap();
-        let got = analyze(records, &[], &default_rules()).unwrap();
-        let missing: Vec<_> = got
-            .sheets
-            .iter()
-            .flat_map(|s| s.rows.iter().filter(|r| busr_core::analyze::is_missing(r)))
-            .collect();
-        assert_eq!(missing.len(), want, "{day}");
-        assert!(missing.iter().all(|r| r.time == "도착 API 누락"));
-        total += want;
+fn analyze_keeps_every_car_and_route() {
+    // v1.0은 운행 횟수로 차량을 빼지 않는다: 기록의 모든 노선·차량·행이 노선 탭에 있다
+    for day in DAYS {
+        let (records, _) = read_done(&fixture(&format!("{day}_완료.xlsx"))).unwrap();
+        let n = records.len();
+        let got = analyze(records, &[]).unwrap();
+        assert_eq!(
+            got.sheets.iter().map(|s| s.rows.len()).sum::<usize>(),
+            n,
+            "{day}"
+        );
     }
-    assert_eq!(total, 6);
 }

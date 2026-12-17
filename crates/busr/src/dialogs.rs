@@ -1,4 +1,4 @@
-//! 대화상자: 인증키(원본 【6-18】), 갱신 주기(【6-42】), 예약(【6-44】【6-46】), 운행 횟수·교대(【6-20-4】), 확인 창.
+//! 대화상자: 인증키(원본 【6-18】), 갱신 주기(【6-42】), 예약(【6-44】【6-46】), 확인 창.
 //!
 //! 원본의 경고 팝업은 창 안의 빨간 글씨로 보인다 (창 위에 창을 겹치지 않으려고).
 
@@ -7,8 +7,8 @@ use std::time::Duration;
 use busr_core::api::{BASE_URL, Endpoint};
 use chrono::{Local, NaiveDate, NaiveDateTime};
 use eframe::egui::{
-    self, Align, Align2, Button, DragValue, Grid, Id, Key, Layout, Modal, ModalResponse, Rect,
-    Sense, TextEdit, TextStyle, Ui, Vec2,
+    self, Align, Align2, Button, Grid, Id, Key, Layout, Modal, ModalResponse, Rect, Sense,
+    TextEdit, TextStyle, Ui, Vec2,
 };
 
 use crate::keys::{Keys, valid_key};
@@ -192,23 +192,6 @@ pub fn check_schedule(
         return Err("현재 시각 이후로 설정해야 합니다.");
     }
     Ok(target)
-}
-
-/// 운행 횟수·교대 검사: (노선, 하루 운행 횟수, 교대 회차), 0은 없음 (원본 【6-20-4】 `ok`)
-pub fn check_rules(rows: &[(String, usize, usize)]) -> Result<(), String> {
-    for (name, trips, shift) in rows {
-        if *shift > 0 && *trips == 0 {
-            return Err(format!(
-                "[{name}] 교대를 넣으려면 하루 운행 횟수도 입력해주세요."
-            ));
-        }
-        if *shift > 0 && shift >= trips {
-            return Err(format!(
-                "[{name}] 교대 회차는 하루 운행 횟수보다 작아야 합니다."
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// 대화상자 하나의 결과
@@ -418,79 +401,6 @@ impl ScheduleDialog {
         match pressed {
             Some(true) => match check_schedule(&self.fields, Local::now().naive_local()) {
                 Ok(at) => Outcome::Ok(at),
-                Err(e) => {
-                    self.error = Some(e);
-                    Outcome::Open
-                }
-            },
-            Some(false) => Outcome::Close,
-            None if cancelled(&response) => Outcome::Close,
-            None => Outcome::Open,
-        }
-    }
-}
-
-/// 운행 횟수·교대 창 (원본 【6-20-4】). 값 0은 "없음"
-pub struct RulesDialog {
-    rows: Vec<(String, usize, usize)>,
-    error: Option<String>,
-}
-
-impl RulesDialog {
-    /// 체크한 노선 이름과 지금 규칙
-    pub fn new(names: &[String], rules: &[(String, (usize, usize))]) -> Self {
-        let rows = names
-            .iter()
-            .map(|n| {
-                let (t, s) = rules
-                    .iter()
-                    .find(|(r, _)| r == n)
-                    .map_or((0, 0), |(_, v)| *v);
-                (n.clone(), t, s)
-            })
-            .collect();
-        Self { rows, error: None }
-    }
-
-    pub fn show(&mut self, ctx: &egui::Context) -> Outcome<Vec<(String, usize, usize)>> {
-        let mut pressed = None;
-        let response = modal(ctx, "rules_dialog").show(ctx, |ui| {
-            ui.set_width(480.0 * crate::app::text_k(ui));
-            if title_bar(ui, "운행 횟수 · 교대 설정") {
-                pressed = Some(false);
-            }
-            ui.label("노선마다 하루 운행 횟수와 교대 시점(몇 회 운행 후 교대)을 입력하세요.");
-            ui.label("모르면 '없음'으로 두세요. 그 노선은 불법 판정을 하지 않습니다.");
-            ui.add_space(4.0);
-            let none = |v: f64, _| {
-                if v < 0.5 {
-                    "없음".to_owned()
-                } else {
-                    format!("{v}")
-                }
-            };
-            Grid::new("rules_grid")
-                .striped(true)
-                .num_columns(3)
-                .spacing([24.0, 6.0])
-                .show(ui, |ui| {
-                    ui.strong("노선");
-                    ui.strong("하루 운행 횟수");
-                    ui.strong("교대 (몇 회 운행 후)");
-                    ui.end_row();
-                    for (name, trips, shift) in &mut self.rows {
-                        ui.label(name.as_str());
-                        ui.add(DragValue::new(trips).range(0..=50).custom_formatter(none));
-                        ui.add(DragValue::new(shift).range(0..=50).custom_formatter(none));
-                        ui.end_row();
-                    }
-                });
-            error_line(ui, self.error.as_deref());
-            pressed = ok_cancel(ui, "확인", "취소").or(pressed);
-        });
-        match pressed {
-            Some(true) => match check_rules(&self.rows) {
-                Ok(()) => Outcome::Ok(self.rows.clone()),
                 Err(e) => {
                     self.error = Some(e);
                     Outcome::Open
@@ -892,30 +802,6 @@ mod tests {
         assert_eq!(
             check_schedule(&f(["2027", "01", "01", "-1", "00"]), now),
             bad
-        );
-    }
-
-    #[test]
-    fn dialogs_check_rules_like_original() {
-        let r = |rows: &[(&str, usize, usize)]| {
-            let rows: Vec<_> = rows
-                .iter()
-                .map(|(n, t, s)| ((*n).to_owned(), *t, *s))
-                .collect();
-            check_rules(&rows)
-        };
-        assert_eq!(r(&[("143", 6, 3), ("162", 0, 0), ("1162", 5, 0)]), Ok(()));
-        assert_eq!(
-            r(&[("143", 6, 3), ("162", 0, 2)]),
-            Err("[162] 교대를 넣으려면 하루 운행 횟수도 입력해주세요.".to_owned())
-        );
-        assert_eq!(
-            r(&[("143", 6, 6)]),
-            Err("[143] 교대 회차는 하루 운행 횟수보다 작아야 합니다.".to_owned())
-        );
-        assert_eq!(
-            r(&[("143", 4, 7)]),
-            Err("[143] 교대 회차는 하루 운행 횟수보다 작아야 합니다.".to_owned())
         );
     }
 

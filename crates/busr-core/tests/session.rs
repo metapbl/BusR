@@ -193,7 +193,6 @@ impl Rig {
                 program: "DJ_Bus_Drive_Recorder 시험".into(),
                 interval: 25,
                 source_sheet: false,
-                rules: HashMap::new(),
             },
             Box::new(move || *c.lock().expect("시계")),
             Box::new(move |u| tx.send(u).expect("알림")),
@@ -485,7 +484,6 @@ fn runs_on_its_own_thread() {
             program: String::new(),
             interval: 25,
             source_sheet: false,
-            rules: HashMap::new(),
         },
         Box::new(|| at(10, 0)),
         Box::new(move |u| {
