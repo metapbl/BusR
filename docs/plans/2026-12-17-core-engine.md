@@ -1,5 +1,5 @@
 # 계획 1 — 기반과 핵심 엔진 (화면 없음)
-Status: active(작업 2 속도 측정만 남음) | Started: 2026-12-17 | Source: PRD F2, F3, F6(API 부분), F1(ini 부분), §1 성공 기준 (D002~D008, D010, D012, D014, D016)
+Status: done | Started: 2026-12-17 | Done: 2026-12-17 | Source: PRD F2, F3, F6(API 부분), F1(ini 부분), §1 성공 기준 (D002~D008, D010, D012, D014, D016)
 
 목표: 파이썬 마지막판 v1.24를 내고 속도 기준을 잰다. DBR Rust 코드를 복사해 `busr-core`·`busr` 작업 공간을 만들고, 화면 없는 `busr-core`가 (1) 같은 입력에서 파이썬 v1.24와 같은 기록(DBR D094 예외 말고)을, (2) 같은 기록에서 서울버스운행분석기 v1.0과 셀 단위로 같은 노선 분석 탭을, (3) 다중 노선 파일 이름(D012)과 ini 노선 저장(D014)을 만든다는 것을 자동 테스트로 보인다.
 
@@ -30,8 +30,9 @@ Status: active(작업 2 속도 측정만 남음) | Started: 2026-12-17 | Source:
   - 확인: `file` → CRLF 유지, diff는 해당 함수만 | 기기: 주기 40으로 바꾸고 재실행 → 40초, ini 값 abc·5 → 25초
   - 기기 확인 뒤 exe 빌드(먼저 물음)와 `v1.24` 태그
   - 결과: 2026-12-17 통과 — 기기 확인 4항목(.venv에서 .py 실행). `Python_Build.spec` 버전 1_24·소스 파일 이름 v1_23 지정(DBR ccf0afd와 같게), PyInstaller 6.22.3으로 `dist/Seoul_Bus_Drive_Recorder_v1_24.exe`(79MB) 빌드, 실행하면 창 제목 v1.24. `v1.24` 태그 — CRLF 유지, diff는 APP_VERSION·【6-17】【6-18】【6-46】만(+15 −3). 파일 이름은 DBR처럼 그대로(`_v1_23.py`). 자체 시험(.venv, 설정 함수만 떼어 임시 ini): 40 저장·복원, abc·5·빈값·[options] 없음→25, 즐겨찾기 저장·읽기와 서로 지우지 않음
-- [ ] 2. 파이썬판 속도 기준 측정 — DBR `tools/measure_window.py`·`measure_python.md`를 busr용으로 복사, PRD §1 숫자 확정 (OPEN Q012) (after: 1)
+- [x] 2. 파이썬판 속도 기준 측정 — DBR `tools/measure_window.py`·`measure_python.md`를 busr용으로 복사, PRD §1 숫자 확정 (OPEN Q012) (after: 1)
   - 확인: 기기: v1.24 exe 5회 실행해 창 표시 중앙값, 기록 중 2분 절차의 100ms 이상 멈춤 횟수 → PRD §1에 기록
+  - 결과: 2026-12-17 통과 — `tools/measure_python.md` 결과 표: 창 표시 6675·8137·5979·5858·5797ms(중앙값 5979, 30초 관찰 멈춤 0회, 준비 조건은 안 지킴), 2분 절차(650 검색·기록 시작·창 크기·메뉴) 멈춤 0회. PRD §1 숫자는 DBR D054와 같게(D017). 부팅 뒤 첫 실행은 미측정
 - [x] 3. 보안 정책·참고 문서 — `docs/SECURITY_POLICY.md`(DBR 것에서 이름·ini·파일 이름·다중 창 바꿈), `docs/REFERENCE.md`(R§1 구조, R§2 외부 사양, R§6 원본과 다른 점) (D008, D010)
   - 확인: 사용자 승인(PRD와 같은 절차)
   - 결과: 2026-12-17 두 문서 작성, 사용자 승인. 사고 대응 연락은 이름 대신 저장소 관리자(metapbl)로
