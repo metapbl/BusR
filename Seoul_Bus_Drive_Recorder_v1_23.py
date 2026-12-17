@@ -270,7 +270,7 @@ except ImportError:
 #   단일 선언. 버전 변경 시 이 값(APP_NAME/APP_VERSION)만 수정하면 된다.
 # ══════════════════════════════════════════════════════════
 APP_NAME = "서울시내버스 노선 운행기록 수집 프로그램"
-APP_VERSION = "1.23"
+APP_VERSION = "1.24"
 APP_TITLE = f"{APP_NAME} v{APP_VERSION}"
 
 # ══════════════════════════════════════════════════════════
@@ -2023,10 +2023,11 @@ class SeoulBusRecorder(QMainWindow):
 # 【6-17】 _load_config()
 #   Seoul_Bus_Config.ini 파일에서 암호화된 API 키를 읽어 복호화 후 저장.
 #   INI 구조: [keys] main_key = (암호화값) / back_key = (암호화값)
+#             [options] refresh_interval = 갱신 주기 초 (없거나 10 미만·숫자 아님이면 25)
 #   파일 없으면 조용히 리턴.
 #
 # 【6-18】 _save_config()
-#   현재 API 키를 암호화하여 설정 파일에 저장.
+#   현재 API 키를 암호화하고 갱신 주기와 함께 설정 파일에 저장.
 #   기존 파일의 favorites 섹션 등 다른 설정은 보존.
 # ──────────────────────────────────────────────────────────
     def _load_config(self):
@@ -2041,6 +2042,13 @@ class SeoulBusRecorder(QMainWindow):
                 self.api_key_main = self._dec_key(enc_m)
             if enc_b:
                 self.api_key_back = self._dec_key(enc_b)
+            # 갱신 주기: 값 오류가 다른 설정 읽기를 막지 않게 따로 처리, 잘못되면 기본 25초 유지
+            try:
+                v = int(cfg.get("options", "refresh_interval", fallback="25"))
+                if v >= 10:
+                    self.refresh_interval = v
+            except ValueError:
+                pass
         except:
             pass
 
@@ -2055,6 +2063,9 @@ class SeoulBusRecorder(QMainWindow):
             cfg["keys"] = {}
         cfg["keys"]["main_key"] = self._enc_key(self.api_key_main)
         cfg["keys"]["back_key"] = self._enc_key(self.api_key_back)
+        if "options" not in cfg:
+            cfg["options"] = {}
+        cfg["options"]["refresh_interval"] = str(self.refresh_interval)
         try:
             with open(self._CFG_FILE, "w", encoding="utf-8") as f:
                 cfg.write(f)
@@ -3674,7 +3685,7 @@ class SeoulBusRecorder(QMainWindow):
 
 # ──────────────────────────────────────────────────────────
 # 【6-46】 _ask_interval()
-#   갱신 주기(10초 이상)를 QLineEdit으로 입력 받는 대화상자.
+#   갱신 주기(10초 이상)를 QLineEdit으로 입력 받는 대화상자. 바꾸면 설정 파일에 저장.
 # ──────────────────────────────────────────────────────────
     def _ask_interval(self):
         dlg = QDialog(self)
@@ -3697,6 +3708,7 @@ class SeoulBusRecorder(QMainWindow):
                 QMessageBox.warning(dlg, "알림", "갱신주기는 10초 이상이어야 합니다.")
                 return
             self.refresh_interval = v
+            self._save_config()
             self.log(f"갱신주기가 {v}초로 변경되었습니다.")
             dlg.accept()
         bb.accepted.connect(ok)
