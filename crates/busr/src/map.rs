@@ -100,22 +100,7 @@ fn f(n: usize) -> f32 {
     u16::try_from(n).map_or(f32::from(u16::MAX), f32::from)
 }
 
-/// 노선 종류 이름 (원본 【2-6】 `ROUTE_TYPE_LABEL`)
-pub fn type_label(rtype: &str) -> &'static str {
-    match rtype {
-        "1" => "공항",
-        "2" => "마을",
-        "3" => "간선",
-        "4" => "지선",
-        "5" => "순환",
-        "6" => "광역",
-        "7" => "인천",
-        "8" => "경기",
-        "9" => "폐지",
-        "0" => "공용",
-        _ => "기타",
-    }
-}
+pub use busr_core::judge::type_label;
 
 /// 노선 색 (원본 【2-6】 노선 종류 코드, 색은 D080·D082). 마을버스는 실제 차체처럼 지선 색 (D081)
 pub fn route_color(rtype: &str) -> Color32 {

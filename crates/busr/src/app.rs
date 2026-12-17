@@ -145,6 +145,8 @@ pub struct App {
     ctx: egui::Context,
     config_path: PathBuf,
     config: Config,
+    /// 운행 횟수·교대 (서울판 ini에는 없어 실행 동안만). 계획 2에서 [운행 횟수 · 교대 설정] 메뉴와 함께 지운다
+    rules: Vec<(String, (usize, usize))>,
     commands: Sender<Command>,
     updates: Receiver<Update>,
     worker: Option<JoinHandle<()>>,
@@ -358,7 +360,7 @@ impl App {
                 program: format!("DJ_Bus_Drive_Recorder v{}", env!("CARGO_PKG_VERSION")),
                 interval: config.refresh_interval,
                 source_sheet: config.source_sheet,
-                rules: config.rules.iter().cloned().collect::<HashMap<_, _>>(),
+                rules: HashMap::new(),
             },
             Box::new(|| Local::now().naive_local()),
             Box::new(move |u| {
@@ -411,6 +413,7 @@ impl App {
             interval_dialog: None,
             schedule_dialog: None,
             rules_dialog: None,
+            rules: Vec::new(),
             confirm: None,
             start_at: None,
             stop_at: None,
@@ -858,19 +861,17 @@ impl App {
     /// [운행 횟수 · 교대 설정] 저장 (원본 【6-20-4】): 운행 횟수 0인 노선은 규칙을 지운다
     fn save_rules(&mut self, rows: Vec<(String, usize, usize)>) {
         for (name, trips, shift) in rows {
-            let at = self.config.rules.iter().position(|(n, _)| *n == name);
+            let at = self.rules.iter().position(|(n, _)| *n == name);
             match (at, trips) {
                 (Some(i), 0) => {
-                    self.config.rules.remove(i);
+                    self.rules.remove(i);
                 }
-                (Some(i), _) => self.config.rules[i].1 = (trips, shift),
+                (Some(i), _) => self.rules[i].1 = (trips, shift),
                 (None, 0) => {}
-                (None, _) => self.config.rules.push((name, (trips, shift))),
+                (None, _) => self.rules.push((name, (trips, shift))),
             }
         }
-        self.send(Command::SetRules(
-            self.config.rules.iter().cloned().collect(),
-        ));
+        self.send(Command::SetRules(self.rules.iter().cloned().collect()));
         self.save_config();
         self.note("운행 횟수 · 교대 설정을 저장했습니다.");
     }
@@ -1201,7 +1202,7 @@ impl App {
                 .iter()
                 .map(|(_, n)| n.clone())
                 .collect();
-            self.rules_dialog = Some(RulesDialog::new(&names, &self.config.rules));
+            self.rules_dialog = Some(RulesDialog::new(&names, &self.rules));
         }
         // 테마는 위 설정들과 같은 묶음 (D075)
         ui.menu_button(MENU_SETTINGS[5], |ui| {

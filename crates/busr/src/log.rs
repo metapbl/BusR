@@ -213,7 +213,7 @@ mod tests {
         let now = NaiveDate::from_ymd_opt(2026, 12, 9)
             .and_then(|d| d.and_hms_opt(10, 0, 0))
             .expect("시각");
-        let write_error = Recorder::new(&missing, now, None)
+        let write_error = Recorder::new(&missing, "간선_650", now, None)
             .save(now)
             .expect_err("없는 폴더");
         let analyze_error = analyze(Vec::new(), &[], &HashMap::new()).expect_err("빈 기록");

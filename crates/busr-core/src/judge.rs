@@ -15,6 +15,24 @@ use crate::xlsx::Record;
 /// 노선 검색에서 고르는 운수사 (원본 `CORP_NAME`).
 pub const CORP_NAME: &str = "대진여객";
 
+/// 노선 종류 코드 → 이름 (원본 【2-5】 `ROUTE_TYPE_LABEL`, 없는 코드는 "기타"). 파일 이름 태그와 지도 배지에 쓴다.
+#[must_use]
+pub fn type_label(rtype: &str) -> &'static str {
+    match rtype {
+        "1" => "공항",
+        "2" => "마을",
+        "3" => "간선",
+        "4" => "지선",
+        "5" => "순환",
+        "6" => "광역",
+        "7" => "인천",
+        "8" => "경기",
+        "9" => "폐지",
+        "0" => "공용",
+        _ => "기타",
+    }
+}
+
 /// 판정이 알리는 일. 화면은 이것으로 로그·기록 표를 만든다.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {

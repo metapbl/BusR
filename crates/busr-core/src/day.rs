@@ -1,10 +1,27 @@
-//! 영업일과 기록 파일 이름 규칙 (원본 【6-36】 `_rotate_live_file`, 【6-37】 `_core_excel_save`, 【5-A】 `_start_day_analysis`).
+//! 영업일과 기록 파일 이름 규칙 (원본 【6-32】 `_route_file_tag`, 【6-33】 `_start_monitoring`, 【6-42】 `_rotate_live_file`).
 
 use std::path::{Path, PathBuf};
 
 use chrono::{Duration, NaiveDate, NaiveDateTime, Timelike};
 
-const PREFIX: &str = "대진여객운행기록_";
+use crate::judge::type_label;
+
+const PREFIX: &str = "운행기록_";
+
+/// 파일 이름의 노선 태그 `{유형}_{번호}`: 첫 노선(고른 순서) 기준, 노선이 여럿이면 `_외n`(n = 나머지 수, D012).
+/// 노선이 없으면 원본처럼 "노선". `routes`는 (노선 종류 코드, 노선 이름).
+#[must_use]
+pub fn file_tag(routes: &[(&str, &str)]) -> String {
+    let Some(&(rtype, name)) = routes.first() else {
+        return "노선".to_owned();
+    };
+    let name = if name.is_empty() { "노선" } else { name };
+    let tag = format!("{}_{name}", type_label(rtype));
+    match routes.len() - 1 {
+        0 => tag,
+        others => format!("{tag}_외{others}"),
+    }
+}
 
 /// 새벽 3시 전은 전날 영업일이다.
 #[must_use]
@@ -25,16 +42,16 @@ pub fn business_day(timestamp: &str) -> Option<NaiveDate> {
         .map(business_day_of)
 }
 
-/// 실시간 기록 파일 이름: `대진여객운행기록_YYYYMMDD_HHMMSS.xlsx` (만든 시각).
+/// 실시간 기록 파일 이름: `운행기록_{태그}_YYYYMMDD_HHMMSS.xlsx` (만든 시각, 태그는 [`file_tag`]).
 #[must_use]
-pub fn live_name(now: NaiveDateTime) -> String {
-    format!("{PREFIX}{}.xlsx", now.format("%Y%m%d_%H%M%S"))
+pub fn live_name(tag: &str, now: NaiveDateTime) -> String {
+    format!("{PREFIX}{tag}_{}.xlsx", now.format("%Y%m%d_%H%M%S"))
 }
 
-/// 완료 파일 경로. 같은 이름이 있으면 `_완료_1`, `_완료_2` … 처음 비어 있는 이름 (기존 파일을 덮어쓰지 않는다, D014).
+/// 완료 파일 경로 `운행기록_{태그}_YYYYMMDD_완료.xlsx`. 같은 이름이 있으면 `_완료_1`, `_완료_2` … 처음 비어 있는 이름 (기존 파일을 덮어쓰지 않는다, DBR D014).
 #[must_use]
-pub fn done_path(dir: &Path, day: NaiveDate) -> PathBuf {
-    let stem = format!("{PREFIX}{}_완료", day.format("%Y%m%d"));
+pub fn done_path(dir: &Path, tag: &str, day: NaiveDate) -> PathBuf {
+    let stem = format!("{PREFIX}{tag}_{}_완료", day.format("%Y%m%d"));
     let mut path = dir.join(format!("{stem}.xlsx"));
     let mut n = 1;
     while path.exists() {
@@ -69,25 +86,48 @@ mod tests {
     }
 
     #[test]
+    fn day_file_tag_one_route_is_v123_name_more_routes_add_count() {
+        assert_eq!(file_tag(&[("3", "650")]), "간선_650");
+        assert_eq!(file_tag(&[("6", "9401")]), "광역_9401");
+        assert_eq!(
+            file_tag(&[("3", "650"), ("6", "9401"), ("4", "6630")]),
+            "간선_650_외2"
+        );
+        assert_eq!(file_tag(&[("x", "N61"), ("3", "650")]), "기타_N61_외1");
+        assert_eq!(file_tag(&[("3", "")]), "간선_노선");
+        assert_eq!(file_tag(&[]), "노선");
+    }
+
+    #[test]
     fn day_live_name_uses_creation_time() {
         assert_eq!(
-            live_name(dt("2026-12-09 07:05:09")),
-            "대진여객운행기록_20261209_070509.xlsx"
+            live_name("간선_650", dt("2026-12-09 07:05:09")),
+            "운행기록_간선_650_20261209_070509.xlsx"
+        );
+        assert_eq!(
+            live_name("간선_650_외2", dt("2026-12-09 07:05:09")),
+            "운행기록_간선_650_외2_20261209_070509.xlsx"
         );
     }
 
     #[test]
     fn day_done_path_never_reuses_existing_name() {
-        let dir = std::env::temp_dir().join(format!("dbr-day-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("busr-day-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let day = d("2026-12-02");
-        let first = done_path(&dir, day);
-        assert!(first.ends_with("대진여객운행기록_20261202_완료.xlsx"));
+        let first = done_path(&dir, "간선_650", day);
+        assert!(first.ends_with("운행기록_간선_650_20261202_완료.xlsx"));
         std::fs::write(&first, b"").unwrap();
-        let second = done_path(&dir, day);
-        assert!(second.ends_with("대진여객운행기록_20261202_완료_1.xlsx"));
+        let second = done_path(&dir, "간선_650", day);
+        assert!(second.ends_with("운행기록_간선_650_20261202_완료_1.xlsx"));
         std::fs::write(&second, b"").unwrap();
-        assert!(done_path(&dir, day).ends_with("대진여객운행기록_20261202_완료_2.xlsx"));
+        assert!(
+            done_path(&dir, "간선_650", day).ends_with("운행기록_간선_650_20261202_완료_2.xlsx")
+        );
+        assert!(
+            done_path(&dir, "간선_650_외1", day)
+                .ends_with("운행기록_간선_650_외1_20261202_완료.xlsx")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

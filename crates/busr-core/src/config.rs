@@ -1,23 +1,14 @@
-//! 설정 파일 `DJ_Bus_Config.ini` 읽기·쓰기 (원본 【6-16】【6-17】).
+//! 설정 파일 `Seoul_Bus_Config.ini` 읽기·쓰기 (원본 【6-17】【6-18】, 파이썬 v1.24).
 //!
-//! 형식은 파이썬 `configparser`(`optionxform = str`, 키 대소문자 유지)와 같게 읽고 쓴다.
-//! [keys]는 읽지도 쓰지도 않고, 저장할 때 모르는 섹션·키와 함께 그대로 남긴다 (D042, D061).
+//! 형식은 파이썬 `configparser`와 같게 읽고 쓴다. 파이썬판이 쓰는 [keys]·[favorites]는 읽지도 쓰지도 않고,
+//! 저장할 때 모르는 섹션·키와 함께 그대로 남긴다 (D008). 즐겨찾기(JSON) 읽기는 노선 검색 창과 함께(계획 2).
 
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::Path;
 
-/// ini `[route_rules]`가 없을 때 쓰는 노선별 (하루 운행 횟수, 교대 회차) (원본 `DEFAULT_ROUTE_RULES`)
-pub const DEFAULT_RULES: [(&str, (usize, usize)); 6] = [
-    ("110A고려대", (6, 3)),
-    ("110B국민대", (6, 3)),
-    ("143", (4, 2)),
-    ("162", (6, 3)),
-    ("1020", (10, 5)),
-    ("1113", (14, 7)),
-];
-/// 갱신 주기 기본값(초). ini 값이 없거나 10 미만이거나 숫자가 아니면 이 값 (D021)
+/// 갱신 주기 기본값(초). ini 값이 없거나 10 미만이거나 숫자가 아니면 이 값 (D007)
 pub const DEFAULT_INTERVAL: u64 = 25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -46,11 +37,9 @@ pub struct Config {
     pub source_sheet: bool,
     /// `[options] refresh_interval` — 갱신 주기(초)
     pub refresh_interval: u64,
-    /// `[routes] selected` — 체크한 노선 (노선ID, 노선명), 저장 순서대로
+    /// `[routes] selected` — 고른 노선 (노선ID, 노선명), 고른 순서대로 (D014, 첫 노선이 파일 이름 태그 D012)
     pub selected: Vec<(String, String)>,
-    /// `[route_rules]` — 노선명별 (하루 운행 횟수, 교대 회차)
-    pub rules: Vec<(String, (usize, usize))>,
-    /// `[options] theme` (D061)
+    /// `[options] theme` (DBR D061)
     pub theme: Theme,
 }
 
@@ -61,10 +50,6 @@ impl Default for Config {
             source_sheet: true,
             refresh_interval: DEFAULT_INTERVAL,
             selected: Vec::new(),
-            rules: DEFAULT_RULES
-                .iter()
-                .map(|&(n, r)| (n.to_owned(), r))
-                .collect(),
             theme: Theme::System,
         }
     }
@@ -96,7 +81,6 @@ impl From<io::Error> for ConfigError {
 
 impl Config {
     /// 원본처럼 파일이 없거나 형식이 틀리면 기본값, 값 하나가 틀리면 그 값만 기본값.
-    /// `[route_rules]` 값이 틀리면 그 앞 노선까지만 남는다 (원본은 한 `try`라 거기서 읽기를 멈춤).
     #[must_use]
     pub fn load(path: &Path) -> Self {
         let mut c = Self::default();
@@ -128,22 +112,6 @@ impl Config {
                 upsert(&mut c.selected, rid, rnm.to_owned());
             }
         }
-        if let Some(entries) = doc.section("route_rules") {
-            c.rules.clear();
-            for (name, v) in entries {
-                let (trips, shift) = v.split_once(',').unwrap_or((v, ""));
-                let trips = trips.trim().parse();
-                let shift = if shift.is_empty() {
-                    Ok(0)
-                } else {
-                    shift.trim().parse()
-                };
-                let (Ok(trips), Ok(shift)) = (trips, shift) else {
-                    break;
-                };
-                c.rules.push((name.clone(), (trips, shift)));
-            }
-        }
         c
     }
 
@@ -173,11 +141,6 @@ impl Config {
             .map(|(rid, rnm)| format!("{rid}:{rnm}"))
             .collect();
         doc.set("routes", "selected", selected.join(","));
-        *doc.section_mut("route_rules") = self
-            .rules
-            .iter()
-            .map(|(name, (t, s))| (name.clone(), format!("{t},{s}")))
-            .collect();
 
         let tmp = path.with_file_name(format!(
             "{}.tmp",

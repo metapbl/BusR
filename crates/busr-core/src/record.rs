@@ -53,6 +53,8 @@ pub struct Done {
 #[derive(Debug)]
 pub struct Recorder {
     dir: PathBuf,
+    /// 파일 이름의 노선 태그 (`day::file_tag`, 한 번 실행 동안 같음, D012)
+    tag: String,
     live: PathBuf,
     records: Vec<Record>,
     /// 도착 누락 관찰 (D093), 기록과 같은 영업일 규칙
@@ -65,12 +67,13 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// `dir`에 `now` 시각 이름의 실시간 파일로 기록을 시작한다. 파일은 첫 저장 때 생긴다.
+    /// `dir`에 노선 태그 `tag`·`now` 시각 이름의 실시간 파일로 기록을 시작한다. 파일은 첫 저장 때 생긴다.
     #[must_use]
-    pub fn new(dir: &Path, now: NaiveDateTime, source: Option<Source>) -> Self {
+    pub fn new(dir: &Path, tag: &str, now: NaiveDateTime, source: Option<Source>) -> Self {
         Self {
             dir: dir.to_owned(),
-            live: dir.join(live_name(now)),
+            tag: tag.to_owned(),
+            live: dir.join(live_name(tag, now)),
             records: Vec::new(),
             observed: Vec::new(),
             completed: HashSet::new(),
@@ -126,7 +129,7 @@ impl Recorder {
             return Ok(None);
         };
         // 원본처럼 마지막 날짜 이름 하나로 봉인 (같은 이름이 있으면 _완료_n, 덮어쓰지 않음)
-        let done = done_path(&self.dir, last);
+        let done = done_path(&self.dir, &self.tag, last);
         // 메모리의 지난 영업일 것을 쓴다: 이번 갱신에서 닫힌 도착 누락(03:00 전 시각)은 아직 파일에 없을 수 있다 (D093)
         let past = |r: &&Record| business_day(&r.time).is_some_and(|d| new.contains(&d));
         let records: Vec<&Record> = self.records.iter().filter(past).collect();
@@ -162,7 +165,7 @@ impl Recorder {
         let keep = |r: &Record| business_day(&r.time).is_none_or(|d| !completed.contains(&d));
         self.records.retain(keep);
         self.observed.retain(keep);
-        self.live = self.dir.join(live_name(now));
+        self.live = self.dir.join(live_name(&self.tag, now));
         self.saved = usize::MAX; // 새 실시간 파일은 기록이 없어도 만든다 (원본: 빈 오늘 시트)
         Ok(Some(Done {
             path: done,

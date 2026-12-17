@@ -15,6 +15,7 @@ use chrono::{NaiveDateTime, TimeDelta};
 use crate::analyze::{AnalyzeError, RouteRules};
 use crate::api::{Client, KeyCheck};
 use crate::config::{Config, ConfigError};
+use crate::day::file_tag;
 use crate::judge::{Event, Judge};
 use crate::record::{Recorder, SaveError};
 use crate::xlsx::Source;
@@ -329,7 +330,14 @@ impl Session {
             return;
         }
         let now = (self.clock)();
-        let mut recorder = Recorder::new(&self.settings.dir, now, self.source());
+        let routes: Vec<(&str, &str)> = self
+            .judge
+            .routes()
+            .iter()
+            .map(|r| (r.rtype.as_str(), r.name.as_str()))
+            .collect();
+        let tag = file_tag(&routes);
+        let mut recorder = Recorder::new(&self.settings.dir, &tag, now, self.source());
         if let Err(e) = recorder.save(now) {
             self.send(Update::StartFailed(e));
             return;

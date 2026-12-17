@@ -122,7 +122,7 @@ fn names(path: &Path) -> Vec<String> {
 #[test]
 fn record_live_file_matches_python() {
     let dir = temp_dir("record-live");
-    let mut rec = Recorder::new(&dir, at("2026-12-09 03:30:00"), Some(source()));
+    let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 03:30:00"), Some(source()));
     for r in RECORDS {
         rec.push(record(r));
     }
@@ -131,7 +131,7 @@ fn record_live_file_matches_python() {
     assert!(!rec.unsaved());
     assert_eq!(
         rec.live_path(),
-        dir.join("대진여객운행기록_20261209_033000.xlsx")
+        dir.join("운행기록_간선_650_20261209_033000.xlsx")
     );
     // 02:59:59는 전날(12-08) 시트, 03:00:00은 그날 시트
     assert_eq!(sheets(rec.live_path()), sheets(&fixture("live/live.xlsx")));
@@ -145,7 +145,7 @@ fn record_live_file_matches_python() {
 #[test]
 fn record_rollover_matches_python() {
     let dir = temp_dir("record-rollover");
-    let mut rec = Recorder::new(&dir, at("2026-12-09 10:00:00"), Some(source()));
+    let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 10:00:00"), Some(source()));
     for r in &RECORDS[..3] {
         rec.push(record(*r));
     }
@@ -156,13 +156,13 @@ fn record_rollover_matches_python() {
         .unwrap()
         .unwrap()
         .path;
-    assert_eq!(done, dir.join("대진여객운행기록_20261208_완료.xlsx"));
+    assert_eq!(done, dir.join("운행기록_간선_650_20261208_완료.xlsx"));
     assert_eq!(rec.records(), &[] as &[Record]);
     assert!(rec.unsaved(), "넘긴 뒤 새 실시간 파일을 만들어야 한다");
     rec.save(at("2026-12-09 10:00:05")).unwrap();
     assert_eq!(
         rec.live_path(),
-        dir.join("대진여객운행기록_20261209_100005.xlsx")
+        dir.join("운행기록_간선_650_20261209_100005.xlsx")
     );
     // 원자료 탭은 파이썬판 완료 파일의 날짜 시트와 같고 이름만 다르다, 뒤에 노선 분석 탭 (D092)
     let mut got = sheets(&done);
@@ -188,9 +188,9 @@ fn record_rollover_matches_python() {
 #[test]
 fn record_rollover_never_overwrites_done() {
     let dir = temp_dir("record-exists");
-    let old = dir.join("대진여객운행기록_20261208_완료.xlsx");
+    let old = dir.join("운행기록_간선_650_20261208_완료.xlsx");
     fs::write(&old, b"old").unwrap();
-    let mut rec = Recorder::new(&dir, at("2026-12-09 10:00:00"), None);
+    let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 10:00:00"), None);
     rec.push(record(RECORDS[0]));
     rec.save(at("2026-12-09 10:00:00")).unwrap();
     let done = rec
@@ -198,7 +198,7 @@ fn record_rollover_never_overwrites_done() {
         .unwrap()
         .unwrap()
         .path;
-    assert_eq!(done, dir.join("대진여객운행기록_20261208_완료_1.xlsx"));
+    assert_eq!(done, dir.join("운행기록_간선_650_20261208_완료_1.xlsx"));
     assert_eq!(fs::read(&old).unwrap(), b"old");
 }
 
@@ -206,7 +206,7 @@ fn record_rollover_never_overwrites_done() {
 fn record_rollover_without_live_file_keeps_past_days_only() {
     // 첫 저장이 모두 실패해 실시간 파일이 없는 채로 날짜가 바뀜
     let dir = temp_dir("record-no-live");
-    let mut rec = Recorder::new(&dir, at("2026-12-09 02:50:00"), None);
+    let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 02:50:00"), None);
     for r in RECORDS {
         rec.push(record(r));
     }
@@ -215,7 +215,7 @@ fn record_rollover_without_live_file_keeps_past_days_only() {
         .unwrap()
         .unwrap()
         .path;
-    assert_eq!(done, dir.join("대진여객운행기록_20261208_완료.xlsx"));
+    assert_eq!(done, dir.join("운행기록_간선_650_20261208_완료.xlsx"));
     assert_eq!(names(&done)[0], "2026-12-08 전체데이터(시간순)");
     assert_eq!(rec.records(), [record(RECORDS[3])]);
     rec.save(at("2026-12-09 10:00:00")).unwrap();
@@ -227,7 +227,7 @@ fn record_rollover_without_live_file_keeps_past_days_only() {
 fn record_observed_sheet_follows_business_day() {
     // 도착 누락은 맨 뒤 "누락 관찰" 시트, 영업일이 지나면 그날 기록과 함께 완료 파일로 (D093)
     let dir = temp_dir("record-observed");
-    let mut rec = Recorder::new(&dir, at("2026-12-09 03:30:00"), None);
+    let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 03:30:00"), None);
     for r in RECORDS {
         rec.push(record(r));
     }
@@ -280,7 +280,7 @@ fn record_observed_sheet_follows_business_day() {
 #[test]
 fn record_source_sheet_option() {
     let dir = temp_dir("record-source");
-    let mut rec = Recorder::new(&dir, at("2026-12-09 10:00:00"), Some(source()));
+    let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 10:00:00"), Some(source()));
     rec.push(record(RECORDS[3]));
     rec.save(at("2026-12-09 10:00:00")).unwrap();
     assert_eq!(names(rec.live_path()), [SOURCE_SHEET, "2026-12-09"]);
@@ -293,7 +293,7 @@ fn record_source_sheet_option() {
 fn record_rollover_writes_one_day_file() {
     // 03:00 넘긴 첫 저장: 출처·원자료·노선 분석 탭이 든 _완료 하나, 실시간 파일은 지운다 (D092)
     let dir = temp_dir("record-day-file");
-    let mut rec = Recorder::new(&dir, at("2026-12-09 02:00:00"), Some(source()));
+    let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 02:00:00"), Some(source()));
     for r in &RECORDS[..3] {
         rec.push(record(*r));
     }
@@ -337,7 +337,7 @@ fn record_rollover_writes_one_day_file() {
 fn record_rollover_analysis_failure_keeps_raw_tabs() {
     // 모든 차량이 운행 횟수를 넘어 분석할 기록이 없음 → 원자료 탭만 남기고 분석 실패를 알린다
     let dir = temp_dir("record-analysis-fail");
-    let mut rec = Recorder::new(&dir, at("2026-12-09 02:00:00"), None);
+    let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 02:00:00"), None);
     for r in &RECORDS[..3] {
         rec.push(record(*r));
     }
@@ -370,7 +370,7 @@ fn lock(path: &Path) -> fs::File {
 #[test]
 fn record_locked_file_skips_save_and_catches_up() {
     let dir = temp_dir("record-locked");
-    let mut rec = Recorder::new(&dir, at("2026-12-09 10:00:00"), None);
+    let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 10:00:00"), None);
     rec.push(record(RECORDS[3]));
     rec.save(at("2026-12-09 10:00:00")).unwrap();
     let guard = lock(rec.live_path());
@@ -393,7 +393,7 @@ fn record_locked_file_skips_save_and_catches_up() {
 #[test]
 fn record_rollover_rename_failure_retries_next_time() {
     let dir = temp_dir("record-rename");
-    let mut rec = Recorder::new(&dir, at("2026-12-09 10:00:00"), None);
+    let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 10:00:00"), None);
     rec.push(record(RECORDS[0]));
     rec.save(at("2026-12-09 10:00:00")).unwrap();
     let live = rec.live_path().to_owned();
