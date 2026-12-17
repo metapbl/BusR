@@ -6,7 +6,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use busr_core::judge::{CORP_NAME, Event};
+use busr_core::judge::Event;
 use busr_core::record::SaveError;
 use busr_core::session::Update;
 use chrono::NaiveTime;
@@ -91,14 +91,6 @@ fn event_line(e: &Event) -> Option<String> {
         }
         Event::LimitWarning => "[경고] 모든 인증키의 호출 한도가 초과되었습니다.".into(),
         Event::NewDay => "[날짜] 날짜가 바뀌었습니다. 통계를 초기화합니다.".into(),
-        Event::RoutesFound(names) => format!(
-            "{CORP_NAME} 노선 {}개 확인: {}",
-            names.len(),
-            names.join(", ")
-        ),
-        Event::RouteListFailed => {
-            "[경고] 노선목록 조회 실패 → 저장된 선택 노선만 표시합니다.".into()
-        }
         Event::RouteLoaded(r) => {
             let (first, last) = (r.first_stop(), r.last_stop());
             // 원본은 첫차·막차가 없으면 파이썬 `None`을 찍는다
@@ -114,9 +106,6 @@ fn event_line(e: &Event) -> Option<String> {
                 time(&r.first_bus),
                 time(&r.last_bus)
             )
-        }
-        Event::RoutesGone(names) => {
-            format!("[경고] 조회되지 않는 선택 노선 제외: {}", names.join(", "))
         }
         Event::NoStations { route } => {
             format!("[경고] [{route}] 정류소 목록 API 실패 → 출발·도착 판정 비활성")
@@ -219,7 +208,7 @@ mod tests {
         let analyze_error = analyze(Vec::new(), &[]).expect_err("빈 기록");
         let mut route = Route::default();
         route.name = "110A고려대".into();
-        route.corp = "대진여객".into();
+        route.corp = "영인운수".into();
         route.first_bus = Some("04:30".into());
         let record = Record {
             time: "2026-12-09 10:00:00".into(),
@@ -239,8 +228,6 @@ mod tests {
             }),
             judge(Event::LimitWarning),
             judge(Event::NewDay),
-            judge(Event::RoutesFound(vec!["110A고려대".into(), "143".into()])),
-            judge(Event::RouteListFailed),
             judge(Event::RouteLoaded(Box::new(route))),
             judge(Event::Map {
                 route: "143".into(),
@@ -250,7 +237,6 @@ mod tests {
             judge(Event::MapCleared {
                 route: "143".into(),
             }),
-            judge(Event::RoutesGone(vec!["9999".into()])),
             judge(Event::NoStations {
                 route: "143".into(),
             }),
@@ -321,17 +307,14 @@ mod tests {
     #[test]
     fn log_lines_match_original_wording() {
         let all: Vec<Vec<String>> = all_updates().iter().map(lines).collect();
-        let want: [&[&str]; 13] = [
+        let want: [&[&str]; 10] = [
             &["★ 143 서울74사1234 → [A(01001) 출발]"],
             &["[정지] 143 운행 종료 → 첫차 04:30 5분 전까지 POS 정지"],
             &["[경고] 모든 인증키의 호출 한도가 초과되었습니다."],
             &["[날짜] 날짜가 바뀌었습니다. 통계를 초기화합니다."],
-            &["대진여객 노선 2개 확인: 110A고려대, 143"],
-            &["[경고] 노선목록 조회 실패 → 저장된 선택 노선만 표시합니다."],
-            &["  [110A고려대] 첫: () / 종점: () / 운수사: 대진여객 / 첫차: 04:30 / 막차: None"],
+            &["  [110A고려대] 첫: () / 종점: () / 운수사: 영인운수 / 첫차: 04:30 / 막차: None"],
             &[],
             &[],
-            &["[경고] 조회되지 않는 선택 노선 제외: 9999"],
             &["[경고] [143] 정류소 목록 API 실패 → 출발·도착 판정 비활성"],
             &["[경고] 143 응답 오류 → 이번 갱신 건너뜀"],
             &["노선 초기화 완료: 0개 노선 선택됨 — 왼쪽 노선 목록에서 노선을 체크하세요."],
@@ -340,21 +323,21 @@ mod tests {
             assert_eq!(all[i], *w, "{i}번째");
         }
         assert_eq!(
-            all[13],
+            all[10],
             [
                 "자동 저장 파일: 대진여객운행기록_20261209_100000.xlsx",
                 "▶ 자동 기록을 시작합니다. (주기: 25초)",
             ]
         );
-        assert!(all[14..18].iter().all(Vec::is_empty));
-        assert_eq!(all[18], ["[경고] 엑셀 파일이 열려 있어 저장을 건너뜁니다."]);
+        assert!(all[11..15].iter().all(Vec::is_empty));
+        assert_eq!(all[15], ["[경고] 엑셀 파일이 열려 있어 저장을 건너뜁니다."]);
         assert!(
-            all[19][0].starts_with("[오류] 저장 오류: "),
+            all[16][0].starts_with("[오류] 저장 오류: "),
             "{:?}",
-            all[19]
+            all[16]
         );
         assert_eq!(
-            all[20],
+            all[17],
             [
                 "[파일] 완료 전환: 대진여객운행기록_20261208_완료.xlsx",
                 "[분석] 노선 분석 탭 추가",
@@ -362,11 +345,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            all[21],
+            all[18],
             ["[경고] 완료 전환 실패(파일 사용 중) → 다음 저장 때 다시 시도: 사용 중"]
         );
         assert_eq!(
-            all[22],
+            all[19],
             [
                 "[파일] 완료 전환: x_완료.xlsx",
                 "[경고] 분석 실패: 원본 엑셀에 데이터가 한 건도 없습니다. → 완료 파일에는 원자료만 남습니다.",
@@ -374,12 +357,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            all[23],
+            all[20],
             ["[경고] 설정 파일 형식이 잘못되어 저장하지 않았습니다"]
         );
-        assert_eq!(all[24], ["PC 절전으로 40분 기록 공백"]);
+        assert_eq!(all[21], ["PC 절전으로 40분 기록 공백"]);
         assert_eq!(
-            all[25..].concat(),
+            all[22..].concat(),
             [
                 "[예약] 예약 시각이 되었습니다. 기록을 시작합니다.",
                 "[예약] 예약 시각이 되었으나 이미 기록 중이므로 시작 예약을 해제합니다.",

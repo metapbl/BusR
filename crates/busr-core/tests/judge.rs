@@ -1,4 +1,4 @@
-//! 판정 (계획 1 작업 9): 기록한 실제 응답을 재생해 파이썬판 v1.60 기대 기록과 행 단위로 맞추고,
+//! 판정 (계획 1 작업 9): 기록한 실제 응답을 재생해 파이썬판 v1.24 기대 기록과 행 단위로 맞추고,
 //! 기록에 없는 경우(dataTm 없음, 깨진 XML, 30분 중복, 운행 종료 뒤 조회 정지)는 만든 응답으로 확인한다.
 
 use std::collections::{HashMap, VecDeque};
@@ -145,35 +145,35 @@ fn fixture(name: &str) -> std::path::PathBuf {
         .join(name)
 }
 
-/// 기록 때 고른 6개 노선 (ID는 기록 파일의 노선 검색 응답에서).
+/// 기록 때 고른 3개 노선 (ID는 기록 파일의 노선 검색 응답에서).
 fn capture_routes() -> Vec<(String, String)> {
     [
-        ("100100016", "110A고려대"),
-        ("100100015", "110B국민대"),
-        ("100100022", "143"),
-        ("100100034", "162"),
-        ("100100131", "1020"),
-        ("100100133", "1113"),
+        ("100100097", "650"),
+        ("100100389", "9401"),
+        ("100100307", "6630"),
     ]
     .iter()
     .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
     .collect()
 }
 
+const CAPTURE: &str = "capture_20261217_135752";
+
 #[test]
-#[ignore = "대진 녹화 기준 파일 — busr 녹화로 바꿈 (계획 1 작업 8·9)"]
 fn replay_matches_python() {
     let reader = BufReader::new(GzDecoder::new(
-        File::open(fixture("capture_20261209_141955.jsonl.gz")).unwrap(),
+        File::open(fixture(&format!("{CAPTURE}.jsonl.gz"))).unwrap(),
     ));
     let mut lines = reader
         .lines()
         .map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap());
     let meta = lines.next().unwrap();
     assert_eq!(meta["type"], "meta");
-    assert_eq!(meta["keys"], 2);
+    // 기록 때 키 1개: 실패한 호출을 보조 키로 다시 하지 않는다
+    assert_eq!(meta["keys"], 1);
+    assert_eq!(meta["interval"], 25);
     let server = Server::start();
-    let mut client = server.client();
+    let mut client = Client::new(&server.base, "KEY1", "", TIMEOUT);
     let mut judge: Option<Judge> = None;
     let mut got = Vec::new();
     let (mut loaded, mut map_buses) = (Vec::new(), 0);
@@ -187,6 +187,8 @@ fn replay_matches_python() {
             .as_array()
             .unwrap()
             .iter()
+            // 노선 이름 검색(SRCH)은 기록 도구가 이름→ID를 찾은 것. busr는 ini의 노선 ID로 바로 불러온다 (D014)
+            .filter(|c| !c["url"].as_str().unwrap().ends_with("getBusRouteList"))
             .map(|c| Call {
                 path: c["url"]
                     .as_str()
@@ -222,18 +224,17 @@ fn replay_matches_python() {
             }
         }
     }
-    // 지도 자료: 6개 노선 모두 정류소를 받았고, 버스 위치가 지도로 갔다
-    assert_eq!(loaded.len(), 6, "{loaded:?}");
+    // 지도 자료: 3개 노선 모두 정류소를 받았고, 버스 위치가 지도로 갔다
+    assert_eq!(loaded.len(), 3, "{loaded:?}");
     assert!(
         loaded.iter().all(|(_, n, t)| *n > 0 && !t.is_empty()),
         "{loaded:?}"
     );
     assert!(map_buses > 0);
-    let expected: Vec<[String; 5]> = serde_json::from_reader(
-        File::open(fixture("capture_20261209_141955.expected.json")).unwrap(),
-    )
-    .unwrap();
-    // D094: 켰을 때 2번째 이후에 있던 버스는 출발이 없다. 파이썬판의 그 행(켤 때 2~4번째 3대)을 빼고,
+    let expected: Vec<[String; 5]> =
+        serde_json::from_reader(File::open(fixture(&format!("{CAPTURE}.expected.json"))).unwrap())
+            .unwrap();
+    // D094: 켰을 때 2번째 이후에 있던 버스는 출발이 없다. 파이썬판의 그 행(켤 때 9401 주공4단지의 1대)을 빼고,
     // 순번 글자를 지우면 같다
     let mut cars = std::collections::HashSet::new();
     let (expected, dropped): (Vec<[String; 5]>, Vec<[String; 5]>) =
@@ -241,7 +242,13 @@ fn replay_matches_python() {
             let first = cars.insert((e[3].clone(), e[4].clone()));
             !(first && e[1] == "운행시작" && got.iter().all(|g| g.car != e[4] || g.time != e[0]))
         });
-    assert_eq!(dropped.len(), 3);
+    assert_eq!(
+        dropped
+            .iter()
+            .map(|e| [e[2].as_str(), e[3].as_str()])
+            .collect::<Vec<_>>(),
+        [["주공4단지 (47170)", "9401"]]
+    );
     let got: Vec<[String; 5]> = got
         .into_iter()
         .map(|r| {
@@ -249,7 +256,7 @@ fn replay_matches_python() {
             [r.time, r.kind, stop, r.route, r.car]
         })
         .collect();
-    assert_eq!(got.len(), 150);
+    assert_eq!(got.len(), 40);
     assert_eq!(got.len(), expected.len());
     for (i, (g, e)) in got.iter().zip(&expected).enumerate() {
         assert_eq!(g, e, "{i}번째 행");
@@ -349,24 +356,7 @@ fn init_with(
     routes: &[(&str, &str)],
     info: fn(&str) -> Call,
 ) {
-    let found: Vec<Vec<(&str, &str)>> = routes
-        .iter()
-        .map(|(id, name)| {
-            vec![
-                ("busRouteId", *id),
-                ("busRouteNm", *name),
-                ("corpNm", "대진여객"),
-            ]
-        })
-        .collect();
-    let mut calls = vec![call(
-        "/busRouteInfo/getBusRouteList",
-        &[("strSrch", "0")],
-        ok(&found),
-    )];
-    for q in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
-        calls.push(no_data("/busRouteInfo/getBusRouteList", &[("strSrch", q)]));
-    }
+    let mut calls = Vec::new();
     for (id, _) in routes {
         calls.push(slst(id));
         calls.push(info(id));
@@ -378,8 +368,7 @@ fn init_with(
         .collect();
     let events = judge.init_routes(client, &selected);
     let names: Vec<String> = selected.iter().map(|(_, n)| n.clone()).collect();
-    assert_eq!(events[0], Event::RoutesFound(names.clone()));
-    let loaded: Vec<String> = events[1..]
+    let loaded: Vec<String> = events
         .iter()
         .map(|e| {
             let Event::RouteLoaded(r) = e else {
@@ -443,21 +432,9 @@ fn rec(time: &str, kind: &str, stop: &str, route: &str, car: &str) -> Record {
 
 /// 노선 하나(정류소 2개: 순번 뒤섞임, 회차·거리, 노선 정보 전부)를 준비한다.
 fn init_detail(server: &Server, client: &mut Client, judge: &mut Judge) -> Vec<Event> {
-    let mut calls = vec![call(
-        "/busRouteInfo/getBusRouteList",
-        &[("strSrch", "0")],
-        ok(&[vec![
-            ("busRouteId", "R1"),
-            ("busRouteNm", "가"),
-            ("corpNm", "대진여객"),
-            ("routeType", "2"),
-        ]]),
-    )];
-    for q in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
-        calls.push(no_data("/busRouteInfo/getBusRouteList", &[("strSrch", q)]));
-    }
+    // 노선 검색 없이 고른 노선 ID로 바로 불러온다 (D014)
     // 정류소는 순번 순으로 정렬, transYn 소문자도 회차
-    calls.push(call(
+    let mut calls = vec![call(
         "/busRouteInfo/getStaionByRoute",
         &[("busRouteId", "R1")],
         ok(&[
@@ -478,12 +455,12 @@ fn init_detail(server: &Server, client: &mut Client, judge: &mut Judge) -> Vec<E
                 ("fullSectDist", "0"),
             ],
         ]),
-    ));
+    )];
     calls.push(call(
         "/busRouteInfo/getRouteInfo",
         &[("busRouteId", "R1")],
         ok(&[vec![
-            ("corpNm", "대진여객(주)"),
+            ("corpNm", "영인운수(주)"),
             ("firstBusTm", "20261209043000"),
             ("lastBusTm", "20261209230000"),
             ("routeType", " 4 "),
@@ -502,19 +479,18 @@ fn route_details_for_log_and_map() {
     let mut client = server.client();
     let mut judge = Judge::new(at(14, 0));
     let events = init_detail(&server, &mut client, &mut judge);
-    let [Event::RoutesFound(names), Event::RouteLoaded(route)] = events.as_slice() else {
+    let [Event::RouteLoaded(route)] = events.as_slice() else {
         panic!("{events:?}");
     };
-    assert_eq!(names, &["가"]);
-    // 노선 목록 묶음(D085)은 검색 응답의 종류, 노선 정보의 종류와 따로
-    assert_eq!(judge.route_types().get("R1").map(String::as_str), Some("2"));
+    // 노선 목록 묶음(D085)은 노선 정보의 종류
+    assert_eq!(judge.route_types().get("R1").map(String::as_str), Some("4"));
     assert_eq!(
         (
             route.corp.as_str(),
             route.rtype.as_str(),
             route.length.as_str()
         ),
-        ("대진여객(주)", "4", "12.5")
+        ("영인운수(주)", "4", "12.5")
     );
     assert_eq!(
         (route.first_bus.as_deref(), route.last_bus.as_deref()),

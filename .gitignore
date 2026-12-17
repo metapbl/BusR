@@ -23,6 +23,10 @@ Thumbs.db
 Seoul_Bus_Config.ini
 *운행기록_*.xlsx
 
+# 판정 녹화·기대 기록 (실제 차량번호, 시험용으로 이 PC에만)
+capture_*.jsonl.gz
+capture_*.expected.json
+
 # 크래쉬 덤프 (에러로그)
 crash_dump.txt
 

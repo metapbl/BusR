@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use busr_core::api::{BASE_URL, Client, KeyCheck, TIMEOUT};
 use busr_core::config::{Config, Theme};
-use busr_core::judge::{CORP_NAME, Event};
+use busr_core::judge::Event;
 use busr_core::session::{Command, Session, Settings, Update};
 use chrono::{Local, NaiveDateTime};
 use eframe::egui::{
@@ -371,10 +371,7 @@ impl App {
                 "인증키가 없습니다. [설정] → [인증키 입력]에서 등록하세요.",
             );
         } else {
-            log.push(
-                Local::now().time(),
-                &format!("{CORP_NAME} 노선목록 조회 중..."),
-            );
+            log.push(Local::now().time(), "노선 불러오는 중...");
             let _ = commands.send(Command::LoadRoutes(config.selected.clone()));
         }
         Self {
@@ -618,7 +615,7 @@ impl App {
                     // 새 키로 노선을 다시 조회 (기록 중이 아닐 때만, 원본 【6-18】)
                     if !self.recording() {
                         self.ready = false;
-                        self.note(&format!("{CORP_NAME} 노선목록 조회 중..."));
+                        self.note("노선 불러오는 중...");
                         self.send(Command::LoadRoutes(self.config.selected.clone()));
                     }
                     if limited {

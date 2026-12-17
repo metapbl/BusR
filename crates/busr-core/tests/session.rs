@@ -120,14 +120,6 @@ fn at(h: u32, m: u32) -> NaiveDateTime {
 /// 노선 R1("가") 하나: 정류소 3개, 04:30~23:00. 버스 위치는 `bus`면 서울1이 2번째 정류소에.
 fn one_route(server: &Server, bus: bool) {
     server.answer(
-        "getBusRouteList?1",
-        ok(&[vec![
-            ("busRouteId", "R1"),
-            ("busRouteNm", "가"),
-            ("corpNm", "대진여객"),
-        ]]),
-    );
-    server.answer(
         "getStaionByRoute",
         ok(&[
             vec![
@@ -400,59 +392,20 @@ fn wake_logs_gap_refreshes_now_and_runs_missed_schedule() {
 }
 
 #[test]
-fn all_searches_fail_keeps_saved_selection() {
+fn routes_load_from_saved_ids_in_saved_order() {
     let server = Server::start();
-    for q in 0..=9 {
-        server.answer(&format!("getBusRouteList?{q}"), FAIL.into());
-    }
-    let mut rig = Rig::new(&server, "search_fail");
+    let mut rig = Rig::new(&server, "saved_order");
+    // 고른 순서 그대로, 노선 검색 없이 (D014)
     let saved = vec![
-        ("R1".to_owned(), "가".to_owned()),
-        ("R2".into(), "나".into()),
+        ("R2".to_owned(), "나".to_owned()),
+        ("R1".into(), "가".into()),
     ];
     rig.session.command(Command::LoadRoutes(saved.clone()));
-    let updates = rig.take();
-    assert!(matches!(updates[0], Update::Judge(Event::RouteListFailed)));
-    assert!(matches!(
-        updates.last(),
-        Some(Update::RoutesReady { list, selected, .. }) if *list == saved && *selected == saved
-    ));
-}
-
-#[test]
-fn routes_come_in_route_number_order() {
-    let server = Server::start();
-    // 검색어마다 흩어져 나온다 (동시에 불러도 순서는 노선 번호 순)
-    let route = |id: &'static str, name: &'static str| {
-        vec![
-            ("busRouteId", id),
-            ("busRouteNm", name),
-            ("corpNm", "대진여객"),
-        ]
-    };
-    server.answer("getBusRouteList?0", ok(&[route("R1020", "1020")]));
-    server.answer(
-        "getBusRouteList?1",
-        ok(&[
-            route("R1113", "1113"),
-            route("R143", "143"),
-            route("R110A", "110A고려대"),
-        ]),
-    );
-    server.answer("getBusRouteList?6", ok(&[route("R162", "162")]));
-    server.answer("getBusRouteList?8", ok(&[route("R110B", "110B국민대")]));
-    let mut rig = Rig::new(&server, "order");
-    rig.session.command(Command::LoadRoutes(Vec::new()));
     let Some(Update::RoutesReady { list, selected, .. }) = rig.take().pop() else {
         panic!("노선 준비");
     };
-    let names: Vec<&str> = list.iter().map(|(_, n)| n.as_str()).collect();
-    assert_eq!(
-        names,
-        ["110A고려대", "110B국민대", "143", "162", "1020", "1113"]
-    );
-    assert_eq!(server.count("getBusRouteList"), 10);
-    assert_eq!(selected, Vec::<(String, String)>::new());
+    assert_eq!((list, selected), (saved.clone(), saved));
+    assert_eq!(server.count("getBusRouteList"), 0);
 }
 
 #[test]

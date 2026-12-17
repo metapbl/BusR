@@ -1,4 +1,4 @@
-//! 운행 판정 (원본 【6-19】 노선 준비, 【6-34】 `_process_routes`, 【6-35】 `_record`).
+//! 운행 판정 (busr 원본 【6-21】 노선 불러오기, 【6-38】 `_process_routes`, 【6-39】 `_record`).
 //!
 //! 갱신마다 [`Judge::step`]을 부른다. 출발: 새 바퀴의 버스를 처음 본 정류소에서 운행시작 (한 바퀴에 한 번, D094).
 //! 도착: 운행 중인 바퀴의 버스가 종점에 있으면 운행종료 (30분 안 중복 없음). 운행 시간이 끝난 노선은 첫차 5분 전까지
@@ -11,9 +11,6 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 use crate::api::{Client, Endpoint, Item, Reply};
 use crate::day::business_day_of;
 use crate::xlsx::Record;
-
-/// 노선 검색에서 고르는 운수사 (원본 `CORP_NAME`).
-pub const CORP_NAME: &str = "대진여객";
 
 /// 노선 종류 코드 → 이름 (원본 【2-5】 `ROUTE_TYPE_LABEL`, 없는 코드는 "기타"). 파일 이름 태그와 지도 배지에 쓴다.
 #[must_use]
@@ -46,10 +43,6 @@ pub enum Event {
     LimitWarning,
     /// 날짜가 바뀌어 호출 현황을 넘기고 조회 정지를 풀었다
     NewDay,
-    /// 노선 검색으로 찾은 노선 이름들, 노선 번호 순 (원본 "노선 N개 확인")
-    RoutesFound(Vec<String>),
-    /// 노선 검색 실패: 저장된 선택 노선으로 대신한다
-    RouteListFailed,
     /// 판정할 노선 하나를 준비했다 (원본 【6-19-1】 노선 정보 로그, 지도 정류소)
     RouteLoaded(Box<Route>),
     /// 버스가 있어 지도를 갱신한다 (원본 `sig_sect_speeds`·`sig_update_map`).
@@ -61,8 +54,6 @@ pub enum Event {
     },
     /// 버스가 없어 지도에서 버스를 지운다 (원본 `sig_clear_map`)
     MapCleared { route: String },
-    /// 선택했지만 검색에 없는 노선 이름들
-    RoutesGone(Vec<String>),
     /// 정류소 목록을 못 받아 이 노선은 출발·도착을 판정하지 못한다
     NoStations { route: String },
     /// 위치 조회가 실패해(깨진 응답·타임아웃 등) 이번 갱신에서 이 노선을 건너뛴다 (PRD F2, 원본은 로그 없이 건너뜀)
@@ -96,7 +87,7 @@ pub struct Route {
     pub rtype: String,
     /// 노선 길이 (`length` 글자 그대로)
     pub length: String,
-    /// 운수사 (`corpNm`, 없으면 대진여객)
+    /// 운수사 (`corpNm`, 없으면 서울시내버스)
     pub corp: String,
     /// 정류소 수, 목록을 못 받으면 100 (도착 조회 구간 끝)
     stop_count: usize,
@@ -161,13 +152,13 @@ impl Judge {
         }
     }
 
-    /// 노선 검색으로 찾은 대진여객 노선 (ID, 이름), 노선 번호 순 (화면 노선 목록).
+    /// 고른 노선 (ID, 이름), 고른 순서 (화면 노선 목록).
     #[must_use]
     pub fn route_list(&self) -> &[(String, String)] {
         &self.route_list
     }
 
-    /// 노선 ID → 검색 응답의 노선 종류 코드. 응답에 없던 노선은 빠져 있다.
+    /// 노선 ID → 노선 정보(RINF)의 노선 종류 코드 (없으면 "3").
     #[must_use]
     pub fn route_types(&self) -> &HashMap<String, String> {
         &self.route_types
@@ -179,69 +170,19 @@ impl Judge {
         &self.routes
     }
 
-    /// 노선 준비 (원본 【6-19】). `selected`: 기록할 노선 (ID, 이름).
+    /// 노선 준비 (원본 【6-21】을 고른 노선마다). `selected`: 기록할 노선 (ID, 이름), 고른 순서.
+    /// 운수사 검색 없이 고른 노선 ID 그대로 불러온다 (D014, 원본은 노선 검색 창에서 한 노선을 고른다).
     pub fn init_routes(&mut self, api: &mut Client, selected: &[(String, String)]) -> Vec<Event> {
-        let mut found: Vec<(String, String)> = Vec::new();
-        let digits: Vec<String> = ('0'..='9').map(String::from).collect();
-        let queries: Vec<Vec<(&str, &str)>> = digits
+        self.routes = selected
             .iter()
-            .map(|q| vec![("strSrch", q.as_str())])
-            .collect();
-        let replies = api.fetch_all(Endpoint::Srch, &queries);
-        for reply in replies {
-            if matches!(reply, Reply::Failed { warn_limit: true }) {
-                self.events.push(Event::LimitWarning);
-            }
-            let Reply::Items(items) = reply else {
-                continue;
-            };
-            for it in &items {
-                if !text(it, "corpNm").contains(CORP_NAME) {
-                    continue;
-                }
-                let id = text(it, "busRouteId").trim();
-                if id.is_empty() {
-                    continue;
-                }
-                let name = Some(text(it, "busRouteNm"))
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or(id)
-                    .trim()
-                    .to_owned();
-                let rtype = text(it, "routeType").trim();
-                if !rtype.is_empty() {
-                    self.route_types.insert(id.to_owned(), rtype.to_owned());
-                }
-                // 같은 ID가 다시 나오면 이름만 바꾸고 자리는 처음 것 (원본 dict)
-                match found.iter_mut().find(|(r, _)| r == id) {
-                    Some(entry) => entry.1 = name,
-                    None => found.push((id.to_owned(), name)),
-                }
-            }
-        }
-        if found.is_empty() {
-            self.events.push(Event::RouteListFailed);
-            found = selected.to_vec();
-        } else {
-            found.sort_by_key(|(_, name)| route_sort_key(name));
-            self.events.push(Event::RoutesFound(
-                found.iter().map(|(_, name)| name.clone()).collect(),
-            ));
-        }
-        let gone: Vec<String> = selected
-            .iter()
-            .filter(|(id, _)| !found.iter().any(|(r, _)| r == id))
-            .map(|(_, name)| name.clone())
-            .collect();
-        if !gone.is_empty() {
-            self.events.push(Event::RoutesGone(gone));
-        }
-        self.routes = found
-            .iter()
-            .filter(|(id, _)| selected.iter().any(|(s, _)| s == id))
             .map(|(id, name)| self.load_route(api, name, id))
             .collect();
-        self.route_list = found;
+        self.route_types = self
+            .routes
+            .iter()
+            .map(|r| (r.id.clone(), r.rtype.clone()))
+            .collect();
+        self.route_list = selected.to_vec();
         std::mem::take(&mut self.events)
     }
 
@@ -295,7 +236,7 @@ impl Judge {
         stations.sort_by_key(|s| s.seq);
         let (mut first_bus, mut last_bus) = (None, None);
         let (mut corp, mut rtype, mut length) =
-            (CORP_NAME.to_owned(), "3".to_owned(), String::new());
+            ("서울시내버스".to_owned(), "3".to_owned(), String::new());
         if let Reply::Items(info) = self.fetch(api, Endpoint::Rinf, &[("busRouteId", id)]) {
             if let Some(c) = first_text(&info, "corpNm").filter(|c| !c.is_empty()) {
                 corp = c;
@@ -790,15 +731,6 @@ fn py_int(s: &str) -> i64 {
     s.parse().unwrap_or(0)
 }
 
-/// 원본 `_route_sort_key`: 앞자리 숫자 크기순, 숫자로 시작하지 않으면 뒤로.
-fn route_sort_key(name: &str) -> (bool, u64, String) {
-    let digits: String = name.chars().take_while(char::is_ascii_digit).collect();
-    match digits.parse() {
-        Ok(n) => (false, n, name.to_owned()),
-        Err(_) => (true, 0, name.to_owned()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -843,9 +775,6 @@ mod tests {
         assert_eq!(py_int(" 12 "), 12);
         assert_eq!(py_int("-3"), -3);
         assert_eq!(py_int("x"), 0);
-        let mut names = vec!["성북05", "1113", "110A고려대", "143", "110B국민대"];
-        names.sort_by_key(|n| route_sort_key(n));
-        assert_eq!(names, ["110A고려대", "110B국민대", "143", "1113", "성북05"]);
         assert_eq!(parse_hm("4:25"), NaiveTime::from_hms_opt(4, 25, 0));
         assert_eq!(parse_hm("24:00"), None);
         assert_eq!(parse_hm("0425"), None);
