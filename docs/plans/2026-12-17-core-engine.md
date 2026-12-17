@@ -1,0 +1,60 @@
+# 계획 1 — 기반과 핵심 엔진 (화면 없음)
+Status: draft | Started: - | Source: PRD F2, F3, F6(API 부분), F1(ini 부분), §1 성공 기준 (D001~D008, D010, D012, D014)
+
+목표: 파이썬 마지막판 v1.24를 내고 속도 기준을 잰다. DBR Rust 코드를 복사해 `busr-core`·`busr` 작업 공간을 만들고, 화면 없는 `busr-core`가 (1) 같은 입력에서 파이썬 v1.24와 같은 기록(DBR D094 예외 말고)을, (2) 같은 기록에서 서울버스운행분석기 v1.0과 셀 단위로 같은 노선 분석 탭을, (3) 다중 노선 파일 이름(D012)과 ini 노선 저장(D014)을 만든다는 것을 자동 테스트로 보인다.
+
+시작 조건: PRD 승인, DBR 계획 2-1 작업 5·계획 2 작업 13 완료(D001), D006 세부 확정(OPEN Q013). 초안이므로 시작 때 `정할 것`을 사용자와 정하고 승인받아 active로.
+
+구조:
+- `Seoul_Bus_Drive_Recorder_v1_23.py` → v1.24 (갱신 주기 저장만, D007)
+- `Cargo.toml`·`rust-toolchain.toml`·`clippy.toml`·`.metarche/hooks/` — DBR 것 복사
+- `crates/busr-core/src/` — DBR `dbr-core` 복사 후 차이만: `day.rs`(파일 이름 D012), `config.rs`(ini [routes]·[favorites], route_rules 없음), `analyze.rs`·`xlsx.rs`(서울 v1.0 규칙), `judge.rs`(노선을 운수사 대신 노선 ID 목록으로), `record.rs`·`api.rs`·`session.rs`(거의 그대로)
+- `crates/busr/src/` — DBR `dbr` 복사, 이름만 바꿔 빌드되게(화면 변경은 계획 2)
+- `crates/busr-core/tests/fixtures/` — busr 기준 파일. `tools/` — DBR 도구를 busr용으로 고친 것
+- `docs/SECURITY_POLICY.md`·`docs/REFERENCE.md` — DBR 것을 바탕으로
+
+전체 제약: 원본 동작은 【번호】 그대로, 정한 예외(D005·D006·D012·D014)만 다르게. DBR(`../Daejin`)은 읽기만. 인증키는 로그·오류·테스트 출력·기준 파일에 안 나온다. 의존성은 DBR과 같은 판(Cargo.lock 복사, 새로 더하지 않음). 커밋은 작업당 1개, main.
+테스트 경계: `busr-core` 공개 함수 — 분석(실시간 파일 → `_완료` 탭), `Judge::step`, `Recorder::save/rollover`, `Config::load/save`, 파일 이름 함수. 기준 값은 파이썬 v1.24·서울 v1.0이 만든 파일에서 온다(코드에서 계산하지 않는다).
+
+## 정할 것 (시작 때)
+1. DBR 복사 기준 커밋 — 추천: DBR 계획 2 완료 커밋(해시를 이 파일에 적음). 이유: 그 뒤 DBR 수정은 필요한 것만 골라 따라감.
+2. 화면 크레이트도 지금 복사 — 추천: 예, 이름만 바꿔 빌드만 되게. 이유: 작업 공간·이름 바꾸기를 한 번에, 계획 2는 차이만 고치면 됨.
+3. 판정 녹화 노선 — 추천: 종류가 다른 3개(간선 650·광역 9401·지선 하나), 운행 시간대 2시간, 사용자 키. 이유: 노선 종류·정류소 수가 다른 경우를 함께 고정.
+4. 분석 기준 날짜 — 추천: `../Data/임시`에서 650 평일·토·일 3일 + 9401 1일. 다중 노선 기준은 같은 날 650·9401 기록을 합친 파일 1개. 차량번호가 있으므로 커밋 전에 보여 드림.
+
+## 작업
+- [ ] 1. 파이썬 v1.24: 갱신 주기를 ini [options] refresh_interval에 저장·복원(없거나 10 미만·숫자 아님이면 25), APP_VERSION "1.24" — `Seoul_Bus_Drive_Recorder_v1_23.py > _ask_interval【6-46】, _load_config【6-17】, _save_config【6-18】` (D007)
+  - 확인: `file` → CRLF 유지, diff는 해당 함수만 | 기기: 주기 40으로 바꾸고 재실행 → 40초, ini 값 abc·5 → 25초
+  - 기기 확인 뒤 exe 빌드(먼저 물음)와 `v1.24` 태그
+- [ ] 2. 파이썬판 속도 기준 측정 — DBR `tools/measure_window.py`·`measure_python.md`를 busr용으로 복사, PRD §1 숫자 확정 (OPEN Q012) (after: 1)
+  - 확인: 기기: v1.24 exe 5회 실행해 창 표시 중앙값, 기록 중 2분 절차의 100ms 이상 멈춤 횟수 → PRD §1에 기록
+- [ ] 3. 보안 정책·참고 문서 — `docs/SECURITY_POLICY.md`(DBR 것에서 이름·ini·파일 이름·다중 창 바꿈), `docs/REFERENCE.md`(R§1 구조, R§2 외부 사양, R§6 원본과 다른 점) (D008, D010)
+  - 확인: 사용자 승인(PRD와 같은 절차)
+- [ ] 4. Rust 뼈대: DBR 작업 공간을 복사해 `busr-core`·`busr`로 이름 바꿈, Daejin 기준 파일이 필요한 테스트는 빼 두고(작업 6·9·10에서 busr 기준으로 되살림) 나머지는 그대로 (D002, 정할 것 1·2)
+  - 확인: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --config 'build.warnings="deny"'`, `cargo test --workspace` 종료 코드 0 | 틀린 코드를 심으면 finish 훅이 오류(시험 뒤 되돌림) | 코드에 "대진"·`DJ_` 문자열이 남은 곳 목록을 만들어 작업별로 배정
+- [ ] 5. 파일 이름·ini — `day.rs`: `운행기록_{유형}_{번호}[_외n]_YYYYMMDD_HHMMSS`, `_완료(_n)`, 임시 이름(D012). `config.rs`: [routes](고른 노선 ID·순서, D014)·[favorites](v1.23 JSON 그대로 읽고 씀)·[options], [keys]는 안 건드림, route_rules 없음 (F1, F3) (after: 4)
+  - 확인: `cargo test -p busr-core day config` — 노선 1개면 v1.23 이름과 같음, 3개면 `_외2`, 02:59→전날·03:00→그날, `_완료`가 있으면 `_완료_1` | v1.23이 쓴 ini(즐겨찾기 있음, 키 값은 가짜)를 읽고 다시 써도 [favorites]·[keys]가 그대로 (기준 파일은 `tools/make_config_golden.py`를 busr용으로)
+- [ ] 6. 분석 기준 파일 — 정할 것 4의 `_완료`를 fixtures로 복사하고 서울버스운행분석기 v1.0으로 결과를 만든다 — `tools/make_analysis_golden.py` (D004) (after: 4)
+  - 확인: 스크립트를 두 번 돌려 결과의 셀 값·수식·서식이 같다 | 커밋 전 고른 날짜를 사용자에게 보임
+- [ ] 7. 분석 — `analyze.rs`·`xlsx.rs`: 서울 v1.0 규칙(F 운행/휴식·G 시간(분), `(n회)`, 차량별 굵은 테두리, 노선 탭 순서, B=18·G=13, H열·불법 판정·교대 없음). D006으로 들어오는 누락 행은 G `확인 불가`까지. `_완료` 한 파일(출처·전체데이터·누락 관찰·노선 탭) (F3, D004, D006) (after: 5, 6)
+  - 확인: `cargo test -p busr-core analyze` — 기준 4일치·다중 노선 1개의 노선 탭이 v1.0 결과와 셀 값·수식·서식·열 폭·조건부 서식이 같다(누락 없는 날) | 누락 행 시험(관찰 있음·없음) | 정렬·테두리·열 폭을 일부러 틀리면 실패
+- [ ] 8. 판정 기준 데이터 — DBR `tools/capture_api.py`·`replay_python_judge.py`를 busr용으로(노선을 노선 ID 목록으로 받음, 원본 판정 메서드는 v1.24 것을 빌림, 키는 getpass·저장 안 함) (F2, 정할 것 3) (after: 1)
+  - 확인: 기기: 사용자 키로 운행 시간대 2시간 기록 → 파일에 키 없음(`grep`) | 재생 두 번 같음
+- [ ] 9. 판정 — `judge.rs`: 노선 목록을 운수사 검색 대신 ini/선택한 노선 ID로, 판정 규칙은 DBR 그대로(D006) (F2) (after: 5, 8)
+  - 확인: `cargo test -p busr-core judge` — 녹화 재생 결과가 파이썬 기대 기록과 같다(예외: 순번이 붙은 출발 행, 켤 때 2~4번째에 있던 버스의 출발, `· n번째` 글자, DBR D094) | DBR의 만든 응답 시험(중복·dataTm 없음·깨진 XML·POS 정지·누락 관찰)이 그대로 통과
+- [ ] 10. 실시간 저장·완료 전환 — `record.rs`: 다중 노선 파일 이름, 노선 여럿이 한 파일, 여러 프로세스가 같은 폴더에서 저장·전환해도 서로 덮어쓰지 않음 (F3, D005, D012) (after: 5, 7)
+  - 확인: `cargo test -p busr-core record` — 실시간 파일이 v1.24가 같은 기록으로 만든 파일과 시트·열 폭·값이 같다(노선 1개, `tools/make_live_golden.py`) | 두 Recorder가 같은 폴더·같은 시각에 시작·전환해도 파일이 둘로 남음 | 엑셀 잠금 건너뜀·재시도, 기존 `_완료` 안 덮어씀
+- [ ] 11. API — `api.rs`: DBR 그대로, 노선 검색(SRCH)을 번호 문자열로 부르는 시험 추가(F1 검색 창용) (F6 API 부분) (after: 4)
+  - 확인: `cargo test -p busr-core api` — 가짜 서버로 키 전환·한도 초과·결과에 키 없음, 검색 응답에서 노선 ID·이름·종류를 읽음
+- [ ] 12. 수용 — 이 계획의 F2·F3·F6(API) 수용 기준 전체, "같은 입력이면 기록·분석 탭이 같다"
+  - 확인: `cargo test --workspace` 통과(120초 이내), clippy 통과 | 명세 검토: 맥락 없는 서브에이전트에게 이 파일·PRD F1~F3·F6·`git diff {시작 커밋}..`을 주고 빠진 것·더한 것·잘못된 것을 받음
+
+## 이후 계획 (이번 계획 밖)
+- 계획 2 — 화면: 노선 검색 창(다중 선택·즐겨찾기), 노선 목록 패널(D013), 지도·기록 표·로그, 인증키 keyring(D008), 기록 조작·예약·갱신 주기, 도움말(한도 안내 D015), 테마·화면 개선, 여러 창 창 위치(D009). F7에서 원본에 없는 자동 시작·출처 시트 끄기·운행 횟수 메뉴는 DBR 코드에서 뺀다
+- 계획 3 — 교체: DBR 계획 3과 함께(배포 zip, macOS, README, 나란히 하루 비교, v2.0). BRWatch exe 이름은 따로
+
+## 자체 검토
+- 빠진 PRD 기능: 이번 계획은 F2·F3·F6(API)와 F1의 ini 부분만. 나머지는 계획 2·3
+- 테스트로 못 바꾼 수용 기준: "같은 응답 → 같은 기록"은 작업 8의 사용자 키 녹화에 기댄다. 다중 노선 분석 기준은 실제 다중 노선 기록이 없어 두 노선 기록을 합친 파일로 대신한다(v1.0은 노선별로 나눠 같은 결과를 내야 함)
+- 순서: 1→2, 1→8, 4→(5,6,11), (5,6)→7, (5,8)→9, (5,7)→10, 모두→12. 3은 아무 때나(4 전에 권장)
+- 원본을 고치는 작업은 1뿐(동작 추가). Rust 쪽은 작업 6·8의 기준 파일이 원본 동작을 고정한다

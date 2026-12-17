@@ -7,8 +7,7 @@
 
 ## 다음 단계
 1. DBR 하루 시범 작동(12-17~18) 결과 확인 뒤 D006 세부 확정(Q013) → PRD 승인 요청
-2. 계획 1 초안 `docs/plans/`: 파이썬 v1.24(D007)·속도 측정(Q012)·Rust 뼈대(DBR 복사)·코어 옮기기(기준 파일: `../Data/임시` 650·9401 `_완료` + 서울 v1.0 결과)
-3. SECURITY_POLICY·REFERENCE는 DBR 것을 바탕으로 계획 1 전에 만든다
+2. 계획 1 초안 `docs/plans/2026-12-17-core-engine.md`(Status: draft): 시작 때 `정할 것` 4개(DBR 복사 기준 커밋, 화면 크레이트 같이 복사, 판정 녹화 노선, 분석 기준 날짜)를 정하고 승인받아 active로. SECURITY_POLICY·REFERENCE는 그 작업 3
 
 ## 열린 문제
 - `README.md` 작동 원리는 출발 판정을 "첫째·둘째 정류소"로 적었지만 코드는 1~4번째(v1.21). 교체 때 새 README로 정리
@@ -17,3 +16,4 @@
 
 ## 완료 기록
 - 2026-12-17 1단계 조사(DBR 대비 차이), 문서 뼈대: AGENTS·CLAUDE·PRD 초안·DECISIONS·OPEN·PROGRESS, 다중 노선 결정 D005·D012~D015
+- 2026-12-17 계획 1 초안(기반과 핵심 엔진)
