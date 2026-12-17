@@ -52,13 +52,11 @@ pub const OBSERVED_SHEET: &str = "누락 관찰";
 /// "출처 및 수집방법" 시트 이름 (원본 `_SRC_SHEET_NAME`).
 pub const SOURCE_SHEET: &str = "출처 및 수집방법";
 
-/// 출처 시트에 넣는 값 (원본 【6-40】 `_write_source_sheet`).
+/// 출처 시트에 넣는 값 (원본 【6-44】 `_write_source_sheet`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
-    /// "수집 프로그램" 칸, 예: `DJ_Bus_Drive_Recorder v2.0.0`
+    /// "수집 프로그램" 칸, 예: `Seoul_Bus_Drive_Recorder v2.0.0`
     pub program: String,
-    /// 선택 노선 이름들 (표시 순서)
-    pub routes: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -411,7 +409,7 @@ fn write_route_sheets(
     Ok(())
 }
 
-/// 실시간·완료 기록 파일을 쓴다 (원본 【6-39】 `_core_excel_save`의 쓰기, 【6-41】 `_axs`).
+/// 실시간·완료 기록 파일을 쓴다 (원본 【6-43】 `_core_excel_save`의 쓰기, 【6-45】 `_axs`).
 /// `sheets`: (시트 이름, 기록들) 순서대로. 기록이 없는 시트는 머리글만 쓰고 꾸미지 않는다(원본 빈 표).
 /// `observed`가 있으면 그 뒤에 [`OBSERVED_SHEET`] (D093), `analysis`가 있으면 맨 뒤에 노선별 분석 탭 (`_완료`, D092).
 ///
@@ -489,11 +487,6 @@ pub fn write_live(
 
 /// 출처 시트를 지금 위치(맨 앞에 쓰려면 먼저)에 쓴다. URL이 든 칸에는 링크를 건다.
 fn write_source_sheet(wb: &mut Workbook, src: &Source) -> Result<(), rust_xlsxwriter::XlsxError> {
-    let target = format!(
-        "대진여객 선택 노선 {}개 ({})",
-        src.routes.len(),
-        src.routes.join("·")
-    );
     let rows = [
         ("■ 출처 표시", ""),
         ("출처", "서울특별시(미래첨단교통과)"),
@@ -517,8 +510,7 @@ fn write_source_sheet(wb: &mut Workbook, src: &Source) -> Result<(), rust_xlsxwr
         ("", ""),
         ("■ 수집 방법", ""),
         ("수집 프로그램", src.program.as_str()),
-        ("수집 대상", target.as_str()),
-        ("소스 코드", "https://github.com/metapbl/DBR"),
+        ("소스 코드", "https://github.com/metapbl/BusR"),
         ("", ""),
         ("■ 유의사항", ""),
         (

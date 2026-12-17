@@ -190,7 +190,7 @@ impl Rig {
             Client::new(&server.base, "KEY1", "", TIMEOUT),
             Settings {
                 dir: dir.clone(),
-                program: "DJ_Bus_Drive_Recorder 시험".into(),
+                program: "Seoul_Bus_Drive_Recorder 시험".into(),
                 interval: 25,
                 source_sheet: false,
             },

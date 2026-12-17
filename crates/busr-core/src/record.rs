@@ -1,7 +1,9 @@
-//! 실시간 기록 파일 저장과 완료 전환 (원본 【6-35】~【6-39】).
+//! 실시간 기록 파일 저장과 완료 전환 (원본 【6-42】 `_rotate_live_file`, 【6-43】 `_core_excel_save`).
 //!
-//! 자동 저장 한 번 = [`Recorder::rollover`] 뒤 [`Recorder::save`]. 기록 중지·창 닫기 때의 마지막 저장은 `save`만 (원본 【6-37】).
-//! 완료 전환은 지난 영업일 기록을 분석해 원자료·도착 누락·노선 분석 탭을 `_완료` 한 파일에 쓴다 (D092, 원본은 `_분석완료`를 따로).
+//! 자동 저장 한 번 = [`Recorder::rollover`] 뒤 [`Recorder::save`]. 기록 중지·창 닫기 때의 마지막 저장은 `save`만 (원본 【6-41】).
+//! 완료 전환은 지난 영업일 기록을 분석해 원자료·도착 누락·노선 분석 탭을 `_완료` 한 파일에 쓴다 (DBR D092, 원본은 `_분석완료`를 따로).
+//! 실시간·완료 파일 이름은 빈 파일로 먼저 차지한다([`claim`]): 같은 폴더에서 여러 창이 같은 노선을 같은 초에 기록해도
+//! 서로의 파일을 덮어쓰지 않는다 (D005).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -12,7 +14,7 @@ use std::path::{Path, PathBuf};
 use chrono::{NaiveDate, NaiveDateTime};
 
 use crate::analyze::{Analysis, AnalyzeError, analyze};
-use crate::day::{business_day, business_day_of, done_path, live_name};
+use crate::day::{business_day, business_day_of, claim, done_stem, live_stem};
 use crate::xlsx::{Record, Source, write_live};
 
 #[derive(Debug)]
@@ -55,7 +57,11 @@ pub struct Recorder {
     dir: PathBuf,
     /// 파일 이름의 노선 태그 (`day::file_tag`, 한 번 실행 동안 같음, D012)
     tag: String,
+    /// 실시간 파일 이름(확장자 없이). 첫 저장 때 이 이름(있으면 `_n`)을 차지한다
+    live_stem: String,
+    /// 실시간 파일. `claimed`가 거짓이면 아직 차지하기 전의 예정 이름이다 (다른 창의 파일일 수 있음)
     live: PathBuf,
+    claimed: bool,
     records: Vec<Record>,
     /// 도착 누락 관찰 (D093), 기록과 같은 영업일 규칙
     observed: Vec<Record>,
@@ -70,10 +76,13 @@ impl Recorder {
     /// `dir`에 노선 태그 `tag`·`now` 시각 이름의 실시간 파일로 기록을 시작한다. 파일은 첫 저장 때 생긴다.
     #[must_use]
     pub fn new(dir: &Path, tag: &str, now: NaiveDateTime, source: Option<Source>) -> Self {
+        let live_stem = live_stem(tag, now);
         Self {
             dir: dir.to_owned(),
             tag: tag.to_owned(),
-            live: dir.join(live_name(tag, now)),
+            live: dir.join(format!("{live_stem}.xlsx")),
+            live_stem,
+            claimed: false,
             records: Vec::new(),
             observed: Vec::new(),
             completed: HashSet::new(),
@@ -110,7 +119,7 @@ impl Recorder {
         self.saved != self.count()
     }
 
-    /// 지난 영업일 기록이 있으면 `_완료` 한 파일을 만들고 새 실시간 파일로 넘어간다 (원본 【6-38】, D092).
+    /// 지난 영업일 기록이 있으면 `_완료` 한 파일을 만들고 새 실시간 파일로 넘어간다 (원본 【6-42】, DBR D092).
     /// `_완료`: 출처, `YYYY-MM-DD 전체데이터(시간순)`, 누락 관찰, 노선 분석 탭. 분석이 실패하면 원자료 탭만.
     /// 다 쓴 뒤 실시간 파일을 지운다. 이어서 [`save`](Self::save)를 불러 새 실시간 파일을 만든다.
     ///
@@ -128,8 +137,6 @@ impl Recorder {
         let Some(&last) = new.last() else {
             return Ok(None);
         };
-        // 원본처럼 마지막 날짜 이름 하나로 봉인 (같은 이름이 있으면 _완료_n, 덮어쓰지 않음)
-        let done = done_path(&self.dir, &self.tag, last);
         // 메모리의 지난 영업일 것을 쓴다: 이번 갱신에서 닫힌 도착 누락(03:00 전 시각)은 아직 파일에 없을 수 있다 (D093)
         let past = |r: &&Record| business_day(&r.time).is_some_and(|d| new.contains(&d));
         let records: Vec<&Record> = self.records.iter().filter(past).collect();
@@ -141,15 +148,22 @@ impl Recorder {
         // 실시간 파일을 먼저 옆으로 옮긴다: 엑셀이 열고 있으면 여기서 실패해 아무것도 바꾸지 않는다
         let name = self.live.file_name().unwrap_or_default().to_string_lossy();
         let aside = self.dir.join(format!("~완료전환_{name}"));
-        let moved = self.live.exists();
+        let moved = self.claimed && self.live.exists();
         if moved {
             fs::rename(&self.live, &aside)?;
         }
-        let tab = " 전체데이터(시간순)";
-        if let Err(e) = self.write(&records, &observed, analysis.as_ref().ok(), tab, now, &done) {
+        let put_back = || {
             if moved {
                 let _ = fs::rename(&aside, &self.live);
             }
+        };
+        // 원본처럼 마지막 날짜 이름 하나로 봉인 (같은 이름이 있으면 _완료_n, 덮어쓰지 않음)
+        let done = claim(&self.dir, &done_stem(&self.tag, last)).inspect_err(|_| put_back())?;
+        let tab = " 전체데이터(시간순)";
+        if let Err(e) = self.write(&records, &observed, analysis.as_ref().ok(), tab, now, &done) {
+            // 차지만 하고 못 쓴 빈 _완료
+            let _ = fs::remove_file(&done);
+            put_back();
             return Err(match e {
                 SaveError::Write(x) => io::Error::other(x),
                 SaveError::Locked(e) => e,
@@ -164,7 +178,9 @@ impl Recorder {
         let keep = |r: &Record| business_day(&r.time).is_none_or(|d| !completed.contains(&d));
         self.records.retain(keep);
         self.observed.retain(keep);
-        self.live = self.dir.join(live_name(&self.tag, now));
+        self.live_stem = live_stem(&self.tag, now);
+        self.live = self.dir.join(format!("{}.xlsx", self.live_stem));
+        self.claimed = false;
         self.saved = usize::MAX; // 새 실시간 파일은 기록이 없어도 만든다 (원본: 빈 오늘 시트)
         Ok(Some(Done {
             path: done,
@@ -172,12 +188,17 @@ impl Recorder {
         }))
     }
 
-    /// 기록을 영업일별 시트로 실시간 파일에 쓴다 (원본 【6-39】). 임시 이름에 쓴 뒤 바꾼다 (D014).
+    /// 기록을 영업일별 시트로 실시간 파일에 쓴다 (원본 【6-43】). 임시 이름에 쓴 뒤 바꾼다 (D014).
     /// 기록이 없으면 오늘 영업일 이름의 빈 시트를 쓴다.
     ///
     /// # Errors
     /// 쓰기 실패, 또는 실시간 파일이 열려 있어 바꾸지 못함. 기록은 남아 다음 저장 때 함께 쓴다.
     pub fn save(&mut self, now: NaiveDateTime) -> Result<(), SaveError> {
+        if !self.claimed {
+            self.live = claim(&self.dir, &self.live_stem)
+                .map_err(|e| SaveError::Write(rust_xlsxwriter::XlsxError::IoError(e)))?;
+            self.claimed = true;
+        }
         let records: Vec<&Record> = self.records.iter().collect();
         let observed: Vec<&Record> = self.observed.iter().collect();
         self.write(&records, &observed, None, "", now, &self.live)?;

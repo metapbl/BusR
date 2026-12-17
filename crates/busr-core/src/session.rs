@@ -364,7 +364,7 @@ impl Session {
         self.send_events(events);
     }
 
-    /// 원본 【6-37】: 완료 전환 없이 실시간 파일만.
+    /// 원본 【6-41】: 완료 전환 없이 실시간 파일만.
     fn final_save(&mut self, recorder: &mut Recorder) {
         if recorder.unsaved() {
             recorder.source = self.source();
@@ -401,7 +401,7 @@ impl Session {
         });
     }
 
-    /// 원본 【6-36】【6-38】: 완료 전환 뒤 저장.
+    /// 원본 【6-40】【6-42】: 완료 전환 뒤 저장.
     fn auto_save(&mut self, recorder: &mut Recorder, now: NaiveDateTime) {
         recorder.source = self.source();
         match recorder.rollover(now) {
@@ -421,7 +421,6 @@ impl Session {
     fn source(&self) -> Option<Source> {
         self.settings.source_sheet.then(|| Source {
             program: self.settings.program.clone(),
-            routes: self.judge.routes().iter().map(|r| r.name.clone()).collect(),
         })
     }
 

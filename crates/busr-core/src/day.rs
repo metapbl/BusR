@@ -1,5 +1,7 @@
 //! 영업일과 기록 파일 이름 규칙 (원본 【6-32】 `_route_file_tag`, 【6-33】 `_start_monitoring`, 【6-42】 `_rotate_live_file`).
 
+use std::fs::OpenOptions;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use chrono::{Duration, NaiveDate, NaiveDateTime, Timelike};
@@ -42,23 +44,38 @@ pub fn business_day(timestamp: &str) -> Option<NaiveDate> {
         .map(business_day_of)
 }
 
-/// 실시간 기록 파일 이름: `운행기록_{태그}_YYYYMMDD_HHMMSS.xlsx` (만든 시각, 태그는 [`file_tag`]).
+/// 실시간 기록 파일 이름(확장자 없이): `운행기록_{태그}_YYYYMMDD_HHMMSS` (만든 시각, 태그는 [`file_tag`]).
 #[must_use]
-pub fn live_name(tag: &str, now: NaiveDateTime) -> String {
-    format!("{PREFIX}{tag}_{}.xlsx", now.format("%Y%m%d_%H%M%S"))
+pub fn live_stem(tag: &str, now: NaiveDateTime) -> String {
+    format!("{PREFIX}{tag}_{}", now.format("%Y%m%d_%H%M%S"))
 }
 
-/// 완료 파일 경로 `운행기록_{태그}_YYYYMMDD_완료.xlsx`. 같은 이름이 있으면 `_완료_1`, `_완료_2` … 처음 비어 있는 이름 (기존 파일을 덮어쓰지 않는다, DBR D014).
+/// 완료 파일 이름(확장자 없이): `운행기록_{태그}_YYYYMMDD_완료`.
 #[must_use]
-pub fn done_path(dir: &Path, tag: &str, day: NaiveDate) -> PathBuf {
-    let stem = format!("{PREFIX}{tag}_{}_완료", day.format("%Y%m%d"));
-    let mut path = dir.join(format!("{stem}.xlsx"));
-    let mut n = 1;
-    while path.exists() {
-        path = dir.join(format!("{stem}_{n}.xlsx"));
-        n += 1;
+pub fn done_stem(tag: &str, day: NaiveDate) -> String {
+    format!("{PREFIX}{tag}_{}_완료", day.format("%Y%m%d"))
+}
+
+/// `{stem}.xlsx`, 있으면 `{stem}_1.xlsx`, `{stem}_2.xlsx` … 중 처음 비어 있는 이름을 빈 파일로 만들어 차지한다.
+/// 만들기(`create_new`)는 한 번에 되므로, 같은 폴더에서 여러 창이 같은 이름을 골라도 한 이름은 한 창만 갖는다
+/// (기존 파일을 덮어쓰지 않는다, DBR D014, D005).
+///
+/// # Errors
+/// 폴더가 없거나 쓸 수 없음.
+pub fn claim(dir: &Path, stem: &str) -> io::Result<PathBuf> {
+    let mut n = 0;
+    loop {
+        let path = if n == 0 {
+            dir.join(format!("{stem}.xlsx"))
+        } else {
+            dir.join(format!("{stem}_{n}.xlsx"))
+        };
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+        }
     }
-    path
 }
 
 #[cfg(test)]
@@ -101,33 +118,65 @@ mod tests {
     #[test]
     fn day_live_name_uses_creation_time() {
         assert_eq!(
-            live_name("간선_650", dt("2026-12-09 07:05:09")),
-            "운행기록_간선_650_20261209_070509.xlsx"
+            live_stem("간선_650", dt("2026-12-09 07:05:09")),
+            "운행기록_간선_650_20261209_070509"
         );
         assert_eq!(
-            live_name("간선_650_외2", dt("2026-12-09 07:05:09")),
-            "운행기록_간선_650_외2_20261209_070509.xlsx"
+            live_stem("간선_650_외2", dt("2026-12-09 07:05:09")),
+            "운행기록_간선_650_외2_20261209_070509"
         );
     }
 
     #[test]
-    fn day_done_path_never_reuses_existing_name() {
+    fn day_claim_never_reuses_existing_name() {
         let dir = std::env::temp_dir().join(format!("busr-day-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let day = d("2026-12-02");
-        let first = done_path(&dir, "간선_650", day);
-        assert!(first.ends_with("운행기록_간선_650_20261202_완료.xlsx"));
-        std::fs::write(&first, b"").unwrap();
-        let second = done_path(&dir, "간선_650", day);
-        assert!(second.ends_with("운행기록_간선_650_20261202_완료_1.xlsx"));
-        std::fs::write(&second, b"").unwrap();
+        let stem = done_stem("간선_650", d("2026-12-02"));
+        assert_eq!(stem, "운행기록_간선_650_20261202_완료");
+        std::fs::write(dir.join(format!("{stem}.xlsx")), b"old").unwrap();
+        let first = claim(&dir, &stem).unwrap();
+        assert!(first.ends_with("운행기록_간선_650_20261202_완료_1.xlsx"));
         assert!(
-            done_path(&dir, "간선_650", day).ends_with("운행기록_간선_650_20261202_완료_2.xlsx")
+            claim(&dir, &stem)
+                .unwrap()
+                .ends_with("운행기록_간선_650_20261202_완료_2.xlsx")
+        );
+        assert_eq!(
+            std::fs::read(dir.join(format!("{stem}.xlsx"))).unwrap(),
+            b"old"
         );
         assert!(
-            done_path(&dir, "간선_650_외1", day)
+            claim(&dir, &done_stem("간선_650_외1", d("2026-12-02")))
+                .unwrap()
                 .ends_with("운행기록_간선_650_외1_20261202_완료.xlsx")
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(claim(&dir, &stem).is_err(), "없는 폴더");
+    }
+
+    #[test]
+    fn day_claim_from_many_threads_gives_distinct_names() {
+        // 여러 창이 같은 순간 같은 이름을 고르는 경우
+        let dir = std::env::temp_dir().join(format!("busr-day-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stem = live_stem("간선_650", dt("2026-12-09 07:05:09"));
+        let barrier = std::sync::Barrier::new(8);
+        let mut got: Vec<PathBuf> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    s.spawn(|| {
+                        barrier.wait();
+                        claim(&dir, &stem).unwrap()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        got.sort();
+        got.dedup();
+        assert_eq!(got.len(), 8);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

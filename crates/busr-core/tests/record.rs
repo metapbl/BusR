@@ -1,4 +1,4 @@
-//! 실시간 저장·완료 전환이 파이썬판 v1.60(`fixtures/live/`, `tools/make_live_golden.py`로 생성)과 같은지(완료 파일은 한 파일, D092), 잠금·덮어쓰기 처리.
+//! 실시간 저장·완료 전환이 파이썬판 v1.24(`fixtures/live/`, `tools/make_live_golden.py`로 생성)과 같은지(완료 파일은 한 파일, D092), 잠금·덮어쓰기 처리.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,30 +13,30 @@ const RECORDS: [[&str; 5]; 4] = [
     [
         "2026-12-08 04:10:05",
         "운행시작",
-        "정릉산장아파트 (08161)",
-        "143",
-        "서울74사1967",
+        "외발산동기점 (16408)",
+        "650",
+        "서울74사9001",
     ],
     [
         "2026-12-08 22:30:00",
         "운행종료",
-        "대진여객차고지 (08344)",
-        "143",
-        "서울74사1967",
+        "외발산동기점 (16408)",
+        "650",
+        "서울74사9001",
     ],
     [
         "2026-12-09 02:59:59",
         "운행종료",
-        "대진여객차고지 (08344)",
-        "1113",
-        "서울74사2001",
+        "구미동차고지앞 (07476)",
+        "9401",
+        "서울74사9002",
     ],
     [
         "2026-12-09 03:00:00",
         "운행시작",
-        "정릉북한산국립공원입구 (08160)",
-        "110A고려대",
-        "서울74사2068",
+        "외발산동기점 (16408)",
+        "650",
+        "서울74사9003",
     ],
 ];
 
@@ -53,8 +53,7 @@ fn record(r: [&str; 5]) -> Record {
 
 fn source() -> Source {
     Source {
-        program: "DJ_Bus_Drive_Recorder v1.61".into(),
-        routes: ["110A고려대", "143", "1113"].map(str::to_owned).to_vec(),
+        program: "Seoul_Bus_Drive_Recorder v1.24".into(),
     }
 }
 
@@ -69,7 +68,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dbr-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("busr-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("임시 폴더");
     dir
@@ -168,7 +167,7 @@ fn record_rollover_matches_python() {
     let tabs: Vec<&str> = got.iter().map(|s| s.0.as_str()).collect();
     assert_eq!(
         tabs,
-        [SOURCE_SHEET, "2026-12-08 전체데이터(시간순)", "143", "1113"]
+        [SOURCE_SHEET, "2026-12-08 전체데이터(시간순)", "650", "9401"]
     );
     got.truncate(2);
     got[1].0 = "2026-12-08".into();
@@ -178,6 +177,73 @@ fn record_rollover_matches_python() {
         sheets(&fixture("live/live_empty.xlsx"))
     );
     assert!(rec.rollover(at("2026-12-09 10:00:10")).unwrap().is_none());
+}
+
+#[test]
+fn record_two_windows_same_routes_same_second_keep_both_files() {
+    // 같은 폴더에서 두 창이 같은 노선을 같은 초에 기록 시작·완료 전환해도 파일이 둘씩 남는다 (D005)
+    let dir = temp_dir("record-two-windows");
+    let start = at("2026-12-09 10:00:00");
+    let mut a = Recorder::new(&dir, "간선_650_외1", start, None);
+    let mut b = Recorder::new(&dir, "간선_650_외1", start, None);
+    a.push(record(RECORDS[0]));
+    b.push(record(RECORDS[1]));
+    a.save(start).unwrap();
+    b.save(start).unwrap();
+    assert_eq!(
+        a.live_path(),
+        dir.join("운행기록_간선_650_외1_20261209_100000.xlsx")
+    );
+    assert_eq!(
+        b.live_path(),
+        dir.join("운행기록_간선_650_외1_20261209_100000_1.xlsx")
+    );
+    assert_eq!(read_done(a.live_path()).unwrap().0, [record(RECORDS[0])]);
+    assert_eq!(read_done(b.live_path()).unwrap().0, [record(RECORDS[1])]);
+
+    let next = at("2026-12-09 10:00:05");
+    let done_a = a.rollover(next).unwrap().unwrap().path;
+    let done_b = b.rollover(next).unwrap().unwrap().path;
+    assert_eq!(done_a, dir.join("운행기록_간선_650_외1_20261208_완료.xlsx"));
+    assert_eq!(
+        done_b,
+        dir.join("운행기록_간선_650_외1_20261208_완료_1.xlsx")
+    );
+    assert_eq!(read_done(&done_a).unwrap().0, [record(RECORDS[0])]);
+    assert_eq!(read_done(&done_b).unwrap().0, [record(RECORDS[1])]);
+    a.save(next).unwrap();
+    b.save(next).unwrap();
+    assert_ne!(a.live_path(), b.live_path());
+    let mut files: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "운행기록_간선_650_외1_20261208_완료.xlsx",
+            "운행기록_간선_650_외1_20261208_완료_1.xlsx",
+            "운행기록_간선_650_외1_20261209_100005.xlsx",
+            "운행기록_간선_650_외1_20261209_100005_1.xlsx",
+        ]
+    );
+}
+
+#[test]
+fn record_rollover_leaves_other_windows_live_file() {
+    // 첫 저장이 안 된 창은 같은 이름의 다른 창 실시간 파일을 옮기지 않는다
+    let dir = temp_dir("record-other-live");
+    let start = at("2026-12-09 10:00:00");
+    let mut a = Recorder::new(&dir, "간선_650", start, None);
+    a.push(record(RECORDS[3]));
+    a.save(start).unwrap();
+    let before = fs::read(a.live_path()).unwrap();
+    let mut b = Recorder::new(&dir, "간선_650", start, None);
+    b.push(record(RECORDS[0]));
+    let done = b.rollover(at("2026-12-09 10:00:05")).unwrap().unwrap().path;
+    assert_eq!(read_done(&done).unwrap().0, [record(RECORDS[0])]);
+    assert_eq!(fs::read(a.live_path()).unwrap(), before);
 }
 
 #[test]
@@ -231,7 +297,7 @@ fn record_observed_sheet_follows_business_day() {
             time,
             "도착 누락",
             "C (01003) · 3번째",
-            "143",
+            "650",
             "서울74사1234",
         ])
     };
@@ -266,7 +332,7 @@ fn record_observed_sheet_follows_business_day() {
     );
     assert_eq!(
         names(&done),
-        ["2026-12-08 전체데이터(시간순)", "누락 관찰", "143", "1113"]
+        ["2026-12-08 전체데이터(시간순)", "누락 관찰", "650", "9401"]
     );
     assert_eq!(observed(rec.live_path()), ["2026-12-09 03:20:00"]);
     assert!(!rec.unsaved());
@@ -299,7 +365,7 @@ fn record_rollover_writes_one_day_file() {
     assert!(done.analysis.is_ok());
     assert_eq!(
         names(&done.path),
-        [SOURCE_SHEET, "2026-12-08 전체데이터(시간순)", "143", "1113"]
+        [SOURCE_SHEET, "2026-12-08 전체데이터(시간순)", "650", "9401"]
     );
     // 분석 탭은 기록으로 읽지 않는다
     assert_eq!(read_done(&done.path).unwrap().0.len(), 3);
