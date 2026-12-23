@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
+use busr_core::corp::CorpError;
 use busr_core::day::log_name;
 use busr_core::judge::Event;
 use busr_core::record::SaveError;
@@ -80,6 +81,14 @@ pub fn lines(update: &Update) -> Vec<String> {
             }
             .into(),
         ],
+        Update::CorpTableFailed(e) => vec![format!(
+            "[경고] 버스회사 표를 새로 받지 못해 있던 표를 씁니다 ({}). 계속되면 알려 주세요: https://github.com/metapbl/BusR/issues",
+            match e {
+                CorpError::Network => "서울 열린데이터광장 접속 실패",
+                CorpError::Format => "표 형식이 바뀜",
+                CorpError::Write => "폴더에 쓰지 못함",
+            }
+        )],
         Update::Reanalyzed { src, result } => vec![match result {
             Ok(done) => format!(
                 "[분석] 다시 분석: {} → {}{}",
@@ -98,6 +107,7 @@ pub fn lines(update: &Update) -> Vec<String> {
         | Update::KeysChecked { .. }
         | Update::ApiStats { .. }
         | Update::RecordFiles(_)
+        | Update::SearchDone(_)
         | Update::Refreshed { .. } => Vec::new(),
     }
 }
@@ -391,6 +401,7 @@ mod tests {
                 result: Err(ReanalyzeError::Read(ReadError::NoDataSheet)),
             },
             Update::Woke { minutes: 40 },
+            Update::SearchDone(Ok(Vec::new())),
             Update::ApiStats {
                 today: [1, 2, 3, 4, 5],
                 yesterday: [0; 5],
@@ -407,6 +418,17 @@ mod tests {
         all.extend(reached);
         all.extend(tail);
         all
+    }
+
+    #[test]
+    fn log_corp_table_failure_is_one_line_with_address() {
+        let got = lines(&Update::CorpTableFailed(CorpError::Format));
+        assert_eq!(got.len(), 1);
+        assert!(got[0].contains("표 형식이 바뀜"), "{got:?}");
+        assert!(
+            got[0].ends_with("https://github.com/metapbl/BusR/issues"),
+            "{got:?}"
+        );
     }
 
     #[test]

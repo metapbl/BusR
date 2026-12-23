@@ -494,6 +494,7 @@ impl App {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "알림 종류마다 한 갈래")]
     fn handle_updates(&mut self) {
         while let Ok(update) = self.updates.try_recv() {
             self.log.update(Local::now().time(), &update);
@@ -595,6 +596,8 @@ impl App {
                 | Update::CompleteFailed(_)
                 | Update::Woke { .. }
                 | Update::ConfigFailed(_)
+                | Update::CorpTableFailed(_)
+                | Update::SearchDone(_)
                 | Update::KeysChecked { .. } => {}
             }
         }

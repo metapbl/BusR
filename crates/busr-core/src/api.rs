@@ -135,6 +135,12 @@ impl Client {
         }
     }
 
+    /// 인증키가 하나라도 있는지
+    #[must_use]
+    pub fn has_key(&self) -> bool {
+        self.keys.iter().any(|k| !k.is_empty())
+    }
+
     /// 인증키를 바꾼다. 호출 현황은 그대로 둔다.
     pub fn set_keys(&mut self, main_key: &str, back_key: &str) {
         self.keys = [main_key.to_owned(), back_key.to_owned()];

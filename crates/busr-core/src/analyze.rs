@@ -440,7 +440,7 @@ fn days(rows: &[(Option<NaiveDateTime>, Record)]) -> Option<(NaiveDate, NaiveDat
 }
 
 /// 노선 탭 순서: 앞자리 숫자 크기순(110A → 143 → 1020 …), 숫자가 없으면 뒤로.
-fn route_sort_key(route: &str) -> (bool, u64, String) {
+pub(crate) fn route_sort_key(route: &str) -> (bool, u64, String) {
     let digits = route.len() - route.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let num = route[..digits].parse().unwrap_or(u64::MAX);
     (

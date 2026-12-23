@@ -15,9 +15,11 @@ use chrono::{NaiveDateTime, TimeDelta};
 use crate::analyze::{AnalyzeError, RouteRules};
 use crate::api::{Client, KeyCheck};
 use crate::config::{Config, ConfigError};
+use crate::corp::{self, CorpError, Corps};
 use crate::day::{file_tag, record_files};
 use crate::judge::{Event, Judge, Stop, type_label};
 use crate::record::{Done, ReanalyzeError, Recorder, SaveError, reanalyze};
+use crate::search::{self, AllRoutes, RouteRow, SearchError};
 use crate::xlsx::{RouteInfo, Source};
 
 /// 화면 → 작업 스레드. 인증키를 실을 수 있어 `Debug`를 두지 않는다.
@@ -42,6 +44,8 @@ pub enum Command {
     },
     /// 노선 목록에서 체크 해제
     RemoveRoute(String),
+    /// 노선 검색 (원본 【6-20】, D024). 앞뒤 빈칸을 뗀 검색어: [`Update::SearchDone`]으로 답한다
+    Search(String),
     /// 기록 시작. 시작 예약은 취소된다 (확인은 화면이 먼저 받는다)
     Start,
     /// 기록 중지. 중지 예약은 취소되고 저장하지 않은 기록을 저장한다
@@ -117,6 +121,10 @@ pub enum Update {
         main: KeyCheck,
         back: Option<KeyCheck>,
     },
+    /// [`Command::Search`] 결과
+    SearchDone(Result<Vec<RouteRow>, SearchError>),
+    /// 회사 표의 새 판을 받지 못했다. 있던 표로 계속한다 (D024)
+    CorpTableFailed(CorpError),
     /// 예약 시각이 되었다. `applied`: 시작(중지)했으면 true, 이미 기록 중(중지됨)이라 예약만 풀었으면 false
     ScheduleReached {
         start: bool,
@@ -160,6 +168,8 @@ pub struct Settings {
 
 pub type Clock = Box<dyn Fn() -> NaiveDateTime + Send>;
 pub type Sink = Box<dyn FnMut(Update) + Send>;
+/// 회사 표 엑셀을 받는 함수 ([`corp::download`], 시험 때는 가짜)
+pub type Download = fn() -> Result<Vec<u8>, CorpError>;
 
 /// 깨어남으로 보는 여유 (DBR D044)
 const WAKE_SLACK: TimeDelta = TimeDelta::seconds(60);
@@ -185,6 +195,14 @@ pub struct Session {
     complete_after: NaiveDateTime,
     start_at: Option<NaiveDateTime>,
     stop_at: Option<NaiveDateTime>,
+    /// 회사 검색용 전체 노선. 처음 찾을 때 받아 켠 동안 다시 쓴다 (D024)
+    all_routes: Option<AllRoutes>,
+    /// 회사 표. 처음 찾을 때 읽는다
+    corps: Option<Corps>,
+    download: Download,
+    /// 새 표를 이번 실행에서 받아 봤다 (한 번만)
+    corp_tried: bool,
+    corp_job: Option<JoinHandle<Result<Corps, CorpError>>>,
 }
 
 impl Session {
@@ -204,7 +222,19 @@ impl Session {
             complete_after: now,
             start_at: None,
             stop_at: None,
+            all_routes: None,
+            corps: None,
+            download: corp::download,
+            corp_tried: false,
+            corp_job: None,
         }
+    }
+
+    /// 회사 표를 받는 함수를 바꾼다 (시험용).
+    #[must_use]
+    pub fn with_download(mut self, download: Download) -> Self {
+        self.download = download;
+        self
     }
 
     /// 스레드에서 명령을 받으며 돈다. 명령 채널이 닫혀도 `Quit`처럼 끝낸다.
@@ -259,6 +289,7 @@ impl Session {
                 self.send_events(events);
             }
             Command::RemoveRoute(id) => self.judge.remove_route(&id),
+            Command::Search(query) => self.search(&query),
             Command::Start => {
                 self.start_at = None;
                 self.start();
@@ -296,6 +327,7 @@ impl Session {
     /// 할 일(분석 끝, 깨어남, 예약, 갱신)을 하고 다음에 볼 때까지 기다릴 시간을 돌려준다.
     pub fn poll(&mut self) -> Duration {
         let now = (self.clock)();
+        self.take_corps();
         if self.recorder.is_some() {
             let gap = now - self.refreshed;
             if gap > self.interval() + WAKE_SLACK {
@@ -334,6 +366,53 @@ impl Session {
             until_due.min(POLL)
         } else {
             POLL
+        }
+    }
+
+    fn search(&mut self, query: &str) {
+        let result = if search::is_number(query) {
+            search::by_number(&mut self.client, query)
+        } else {
+            self.search_name(query)
+        };
+        if let Err(SearchError::Failed { warn_limit: true }) = result {
+            self.send(Update::Judge(Event::LimitWarning));
+        }
+        self.send(Update::SearchDone(result));
+    }
+
+    fn search_name(&mut self, query: &str) -> Result<Vec<RouteRow>, SearchError> {
+        let all = match self.all_routes.take() {
+            Some(all) => all,
+            None => search::all_routes(&mut self.client)?,
+        };
+        let dir = &self.settings.dir;
+        let corps = self.corps.get_or_insert_with(|| corp::load(dir));
+        let rows = search::by_name(&all, corps, query);
+        self.all_routes = Some(all);
+        // 받는 동안 검색도 기록도 기다리지 않게 따로 돈다. 새 표는 다음 검색부터
+        if !self.corp_tried && corp::due(dir, (self.clock)()) {
+            self.corp_tried = true;
+            let (dir, download) = (dir.clone(), self.download);
+            self.corp_job = Some(thread::spawn(move || {
+                let bytes = download()?;
+                let corps = corp::read(&bytes).ok_or(CorpError::Format)?;
+                corp::store(&dir, &bytes).or(Err(CorpError::Write))?;
+                Ok(corps)
+            }));
+        }
+        Ok(rows)
+    }
+
+    /// 회사 표 받기가 끝났으면 바꾼다.
+    fn take_corps(&mut self) {
+        let Some(job) = self.corp_job.take_if(|j| j.is_finished()) else {
+            return;
+        };
+        // 읽다가 패닉해도(믿지 않는 파일) 기록은 계속한다
+        match job.join().unwrap_or(Err(CorpError::Format)) {
+            Ok(corps) => self.corps = Some(corps),
+            Err(e) => self.send(Update::CorpTableFailed(e)),
         }
     }
 

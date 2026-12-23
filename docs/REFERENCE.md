@@ -10,6 +10,7 @@
 ## R§2 외부 사양과 제약
 - 서울시 버스 API: DBR R§2와 같음(docs/의 활용가이드 docx·xlsx도 같은 파일). 원본 URL 상수는 【2-4】
   - POS1 getBusPosByRtid, POS2 getBusPosByRouteSt, SLST getStaionByRoute, RINF getRouteInfo, SRCH getBusRouteList(노선 번호 검색, F1 검색 창)
+  - 회사 표: 서울 열린데이터광장 OA-15066(월간). 게시 페이지의 `downloadFile('번호')` 가운데 가장 큰 번호를 `datafile.seoul.go.kr/bigfile/iot/inf/nio_download.do`에 `infId=OA-15066&infSeq=1&seq=번호`로 GET(페이지는 POST지만 GET도 됨). 시트 3개(평일·토·공휴일)의 업체명·노선번호는 같음(20261102판) (D024)
   - 하루 한도: 호출명당 1,000건(활용사례 등록 시 10,000건). 노선 수만큼 늘어난다 (D015)
 - 분석 기준: `../서울버스운행분석기v1.0.py > format_route_sheet` — F 운행/휴식·G 시간(분), `@" (n회)"`, 차량 뭉치 첫 행 채움(A~E), 굵은 테두리, B=18·G=13, H열·불법 판정 없음. 원본 기록 프로그램 【5-A】 `DayFileAnalyzer`가 같은 로직. busr는 바퀴별 운행·휴식 값만 이와 같고 모양·판정은 DBR을 따른다 (D020, D021)
 - 원본 노선 종류: `ROUTE_TYPE_LABEL` 1 공항·2 마을·3 간선·4 지선·5 순환·6 광역·7 인천·8 경기·9 폐지·0 공용 (【2-5】). 파일 이름 태그 `{유형}_{번호}`는 【6-32】 `_route_file_tag`. 색은 DBR D080~D082 값을 쓴다
@@ -52,3 +53,4 @@
 - busr만(DBR과 다름), [운행 횟수 · 교대 설정]: 목록의 모든 노선을 보이고, 목록에서 뺀 노선의 값도 ini [route_rules]에 남긴다(D023). 틀린 [route_rules] 줄은 그 줄만 버린다(DBR은 뒤 줄도 버림)
 - busr만(DBR과 다름), 기록 파일 목록: 노선에 상관없이 날짜순, 새 것부터. 이름에 노선이 날짜보다 앞에 오기 때문
 - busr만(DBR과 다름), 로그 파일: 한 폴더에서 창 여럿을 켜면 `운행기록_YYYYMMDD_로그.txt` 하나에 함께 쓴다(D023)
+- 노선 검색: 원본은 노선번호만, busr는 숫자 없는 검색어로 회사·노선 이름도 찾는다(D024). 원본은 메인 키만 쓰고 실패도 "결과 없음"으로 보이지만, busr는 보조 키까지 쓰고 실패를 따로 알린다

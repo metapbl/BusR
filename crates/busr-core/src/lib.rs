@@ -3,8 +3,10 @@
 pub mod analyze;
 pub mod api;
 pub mod config;
+pub mod corp;
 pub mod day;
 pub mod judge;
 pub mod record;
+pub mod search;
 pub mod session;
 pub mod xlsx;

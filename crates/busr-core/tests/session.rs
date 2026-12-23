@@ -11,8 +11,10 @@ use std::thread;
 
 use busr_core::analyze::RouteRules;
 use busr_core::api::{Client, TIMEOUT};
+use busr_core::corp::{self, CorpError};
 use busr_core::judge::Event;
-use busr_core::session::{Command, Session, Settings, Update};
+use busr_core::search::{RouteRow, SearchError};
+use busr_core::session::{Command, Download, Session, Settings, Update};
 use busr_core::xlsx::read_done;
 use calamine::{Reader, Xlsx, open_workbook};
 use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
@@ -787,4 +789,212 @@ fn scheduled_start_and_stop_record_only_between() {
         }
     }
     assert_eq!(seen, [(at(10, 30), "시작"), (at(11, 0), "중지")]);
+}
+
+fn route(id: &str, name: &str, corp: &str) -> Vec<(&'static str, String)> {
+    [
+        ("busRouteId", id),
+        ("busRouteNm", name),
+        ("routeType", "3"),
+        ("stStationNm", " 기점 "),
+        ("edStationNm", "종점"),
+        ("firstBusTm", "20261209041000"),
+        ("lastBusTm", "20261209223000"),
+        ("term", "12"),
+        ("length", "42.4"),
+        ("corpNm", corp),
+    ]
+    .map(|(k, v)| (k, v.to_owned()))
+    .to_vec()
+}
+
+fn routes(server: &Server, digit: &str, items: &[Vec<(&'static str, String)>]) {
+    let items: Vec<Vec<(&str, &str)>> = items
+        .iter()
+        .map(|it| it.iter().map(|(k, v)| (*k, v.as_str())).collect())
+        .collect();
+    server.answer(&format!("getBusRouteList?{digit}"), ok(&items));
+}
+
+/// 검색하고 (결과, 함께 온 다른 알림)을 돌려준다.
+fn search(rig: &mut Rig, query: &str) -> (Result<Vec<RouteRow>, SearchError>, Vec<Update>) {
+    rig.session.command(Command::Search(query.into()));
+    let mut rest = rig.take();
+    let Some(Update::SearchDone(result)) = rest.pop() else {
+        panic!("검색 결과가 마지막 알림");
+    };
+    (result, rest)
+}
+
+fn names(result: Result<Vec<RouteRow>, SearchError>) -> Vec<String> {
+    let rows = result.expect("검색 결과");
+    rows.iter()
+        .map(|r| r["name"].as_str().expect("이름").to_owned())
+        .collect()
+}
+
+/// 회사 표 받기가 끝날 때까지 `poll`하고 알림을 모은다.
+fn wait_corps(rig: &mut Rig, done: impl Fn(&mut Rig, &[Update]) -> bool) {
+    let mut got = Vec::new();
+    for _ in 0..200 {
+        rig.session.poll();
+        got.extend(rig.take());
+        if done(rig, &got) {
+            return;
+        }
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("회사 표 받기: {got:?}");
+}
+
+fn rig_with(server: &Server, name: &str, download: Download) -> Rig {
+    let mut rig = Rig::new(server, name);
+    rig.session = rig.session.with_download(download);
+    // 파일 시각과 견주므로 실제 시각으로
+    rig.set(chrono::Local::now().naive_local());
+    rig
+}
+
+/// 11월판 모양의 표: 8221의 공동배차 회사 하나가 이름을 바꿨다
+fn renamed_table() -> Vec<u8> {
+    let mut book = rust_xlsxwriter::Workbook::new();
+    let ws = book.add_worksheet();
+    ws.write_row(0, 0, ["업체명", "노선번호"]).expect("엑셀");
+    ws.write_row(1, 0, ["새이름운수", "8221"]).expect("엑셀");
+    for i in 0..600 {
+        ws.write_row(i + 2, 0, ["가나운수".to_owned(), format!("X{i}")])
+            .expect("엑셀");
+    }
+    book.save_to_buffer().expect("엑셀")
+}
+
+#[test]
+fn search_by_number_like_original() {
+    let server = Server::start();
+    routes(&server, "650", &[route("100100097", " 650 ", "영인운수")]);
+    server.answer("getBusRouteList?1", FAIL.into());
+    let mut rig = rig_with(&server, "search_number", || {
+        panic!("번호 검색은 표를 받지 않는다")
+    });
+    let rows = search(&mut rig, "650").0.expect("검색 결과");
+    let want = serde_json::json!({
+        "route_id": "100100097", "name": "650", "type": "간선", "route_type_raw": "3",
+        "st": "기점", "ed": "종점", "first": "20261209041000", "last": "20261209223000",
+        "term": "12", "length": "42.4",
+    });
+    assert_eq!(rows.len(), 1);
+    assert_eq!(Some(&rows[0]), want.as_object());
+    assert_eq!(server.count("getBusRouteList"), 1);
+    assert_eq!(search(&mut rig, "999").0, Ok(Vec::new()), "결과 없음");
+    assert_eq!(
+        search(&mut rig, "1").0,
+        Err(SearchError::Failed { warn_limit: false })
+    );
+    // 인증키가 없으면 부르지 않는다
+    rig.session.command(Command::SetKeys {
+        main: String::new(),
+        back: String::new(),
+    });
+    let calls = server.count("getBusRouteList");
+    for q in ["650", "영인"] {
+        assert_eq!(search(&mut rig, q).0, Err(SearchError::NoKey));
+    }
+    assert_eq!(server.count("getBusRouteList"), calls);
+}
+
+#[test]
+fn search_by_company_finds_joint_routes_and_renames() {
+    let server = Server::start();
+    let (a, b, c) = (
+        route("1", "8221", "태릉교통"),
+        route("2", "650", "영인운수"),
+        route("3", "N37", "진관Bus운수"),
+    );
+    routes(&server, "2", std::slice::from_ref(&a));
+    routes(&server, "6", &[b]);
+    routes(&server, "7", &[c]);
+    routes(&server, "8", &[a]);
+    let mut rig = rig_with(&server, "search_corp", || Ok(renamed_table()));
+    // 두 번호에 걸린 노선은 한 번만, 노선 번호 순
+    assert_eq!(names(search(&mut rig, "운수").0), ["650", "8221", "N37"]);
+    assert_eq!(server.count("getBusRouteList"), 10);
+    // API에 없는 공동배차 회사, 노선 이름(소문자)
+    assert_eq!(names(search(&mut rig, "상진").0), ["8221"]);
+    assert_eq!(names(search(&mut rig, "n").0), ["N37"]);
+    assert_eq!(names(search(&mut rig, "bUs").0), ["N37"]);
+    assert_eq!(search(&mut rig, "새이름").0, Ok(Vec::new()));
+    // 새 표가 오면 새 이름으로, API 회사로는 그대로 찾는다. 노선은 다시 부르지 않는다
+    wait_corps(&mut rig, |rig, got| {
+        assert!(got.is_empty(), "성공하면 알리지 않는다: {got:?}");
+        !names(search(rig, "새이름").0).is_empty()
+    });
+    assert_eq!(search(&mut rig, "상진").0, Ok(Vec::new()));
+    assert_eq!(names(search(&mut rig, "태릉").0), ["8221"]);
+    assert_eq!(server.count("getBusRouteList"), 10);
+    assert!(rig.dir.join(corp::FILE).exists());
+    // 다음 실행: 받아 둔 표를 읽고 한 달 안에는 받지 않는다
+    let mut next = rig_with(&server, "search_corp_next", || panic!("한 달 안"));
+    std::fs::copy(rig.dir.join(corp::FILE), next.dir.join(corp::FILE)).expect("복사");
+    assert_eq!(names(search(&mut next, "새이름").0), ["8221"]);
+    for _ in 0..5 {
+        next.session.poll();
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(next.take().is_empty());
+}
+
+#[test]
+fn search_keeps_old_table_when_download_fails() {
+    for (name, download, want) in [
+        (
+            "net",
+            (|| Err(CorpError::Network)) as Download,
+            CorpError::Network,
+        ),
+        ("html", || Ok(b"<html>".to_vec()), CorpError::Format),
+        ("panic", || panic!("시험용 패닉"), CorpError::Format),
+    ] {
+        let server = Server::start();
+        routes(&server, "8", &[route("1", "8221", "태릉교통")]);
+        let mut rig = rig_with(&server, &format!("search_fail_{name}"), download);
+        assert_eq!(names(search(&mut rig, "상진").0), ["8221"]);
+        wait_corps(&mut rig, |_, got| match got {
+            [] => false,
+            [Update::CorpTableFailed(e)] => {
+                assert_eq!(*e, want);
+                true
+            }
+            other => panic!("{other:?}"),
+        });
+        // 이번 실행에서는 다시 받지 않는다 (줄도 한 번만)
+        assert_eq!(names(search(&mut rig, "상진").0), ["8221"]);
+        thread::sleep(std::time::Duration::from_millis(100));
+        rig.session.poll();
+        assert!(rig.take().is_empty());
+        assert!(!rig.dir.join(corp::FILE).exists());
+    }
+}
+
+#[test]
+fn search_by_company_does_not_keep_partial_routes() {
+    let server = Server::start();
+    routes(&server, "8", &[route("1", "8221", "태릉교통")]);
+    server.answer("getBusRouteList?3", FAIL.into());
+    let mut rig = rig_with(&server, "search_partial", || Err(CorpError::Network));
+    assert_eq!(
+        search(&mut rig, "태릉").0,
+        Err(SearchError::Failed { warn_limit: false })
+    );
+    server.answer("getBusRouteList?3", no_data());
+    assert_eq!(names(search(&mut rig, "태릉").0), ["8221"]);
+    // 모든 키가 한도 초과면 경고도 함께
+    let limit = "<r><headerCd>22</headerCd><headerMsg>LIMITED NUMBER</headerMsg></r>";
+    server.answer("getBusRouteList?650", limit.into());
+    let (result, rest) = search(&mut rig, "650");
+    assert_eq!(result, Err(SearchError::Failed { warn_limit: true }));
+    assert!(
+        rest.iter()
+            .any(|u| matches!(u, Update::Judge(Event::LimitWarning))),
+        "{rest:?}"
+    );
 }
