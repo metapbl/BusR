@@ -1,6 +1,6 @@
-//! 인증키 보관(OS 보관소, D032)과 인증키 창의 판정 (원본 【6-18】, F6).
+//! 인증키 보관(OS 보관소, DBR D032)과 인증키 창의 판정 (원본 【6-19】, F6).
 //!
-//! 키는 OS 보관소와 메모리에만 둔다. ini·로그·오류 문구에 싣지 않는다 (D014, D046).
+//! 키는 OS 보관소와 메모리에만 둔다. ini·로그·오류 문구에 싣지 않는다 (DBR D014, DBR D046).
 //! 키를 담은 타입에는 `Debug`를 두지 않는다.
 
 use busr_core::api::KeyCheck;
@@ -15,9 +15,9 @@ const KEY_LEN: usize = 64;
 
 /// 저장 실패 안내 (PRD F6 수용 기준 원문)
 pub const SAVE_FAILED: &str = "인증키를 OS 보관소에 저장하지 못했습니다. 이번 실행 동안만 사용하고, 다음 실행 때 다시 입력해야 합니다.";
-/// 메인 키는 저장했고 보조 키만 저장·삭제하지 못했을 때 안내 (D046)
+/// 메인 키는 저장했고 보조 키만 저장·삭제하지 못했을 때 안내 (DBR D046)
 pub const BACK_SAVE_FAILED: &str = "보조 인증키를 OS 보관소에 반영하지 못했습니다. 메인 키는 저장됐습니다. 다음 실행 때 [인증키 입력]에서 보조 키를 다시 확인하세요.";
-/// 시작 때 읽기 실패 안내 (D046, 저장 실패와 같은 취지)
+/// 시작 때 읽기 실패 안내 (DBR D046, 저장 실패와 같은 취지)
 pub const LOAD_FAILED: &str = "OS 보관소에서 인증키를 읽지 못했습니다. [설정] → [인증키 입력]에서 다시 입력하면 이번 실행 동안 사용합니다.";
 /// 삭제 실패 안내
 pub const DELETE_FAILED: &str =
@@ -66,7 +66,7 @@ pub struct Keys {
     pub back: String,
 }
 
-/// 시작 때 읽기. 실패하면 키 없이 시작하고 안내를 띄운다 (D046).
+/// 시작 때 읽기. 실패하면 키 없이 시작하고 안내를 띄운다 (DBR D046).
 pub fn load(store: &impl Store) -> (Keys, Option<&'static str>) {
     let read = || -> Result<Keys, ()> {
         Ok(Keys {
@@ -80,7 +80,7 @@ pub fn load(store: &impl Store) -> (Keys, Option<&'static str>) {
     }
 }
 
-/// 저장. 빈 보조 키는 보관소에서 지운다. 메인 키를 못 쓰면 [`SAVE_FAILED`](키는 메모리에만, D046),
+/// 저장. 빈 보조 키는 보관소에서 지운다. 메인 키를 못 쓰면 [`SAVE_FAILED`](키는 메모리에만, DBR D046),
 /// 보조 키만 못 쓰면 [`BACK_SAVE_FAILED`](메인 키는 보관소에 있다).
 pub fn save(store: &impl Store, keys: &Keys) -> Result<(), &'static str> {
     store.set(MAIN, &keys.main).map_err(|()| SAVE_FAILED)?;
@@ -92,7 +92,7 @@ pub fn save(store: &impl Store, keys: &Keys) -> Result<(), &'static str> {
     .map_err(|()| BACK_SAVE_FAILED)
 }
 
-/// [삭제] (D045): 메인·보조 모두 지운다.
+/// [삭제] (DBR D045): 메인·보조 모두 지운다.
 pub fn delete(store: &impl Store) -> Result<(), &'static str> {
     store
         .delete(MAIN)
@@ -120,7 +120,7 @@ pub fn verdict(main: &KeyCheck, back: Option<&KeyCheck>) -> Verdict {
         KeyCheck::Valid | KeyCheck::Limit => None,
         KeyCheck::Rejected => Some("등록되지 않은 인증키".to_owned()),
         KeyCheck::Code(code) => Some(format!("오류코드: {code}")),
-        // 원본은 예외 문구를 보이지만 키가 든 URL이 섞여 버린다 (D014)
+        // 원본은 예외 문구를 보이지만 키가 든 URL이 섞여 버린다 (DBR D014)
         KeyCheck::Error => Some("오류: 서버 응답을 받지 못했습니다".to_owned()),
     };
     if let Some(p) = problem(main) {

@@ -1,4 +1,4 @@
-//! 대화상자: 인증키(원본 【6-18】), 갱신 주기(【6-42】), 예약(【6-44】【6-46】), 확인 창.
+//! 대화상자: 인증키(원본 【6-19】), 갱신 주기(【6-46】), 예약(【6-26】【6-28】), 확인 창.
 //!
 //! 원본의 경고 팝업은 창 안의 빨간 글씨로 보인다 (창 위에 창을 겹치지 않으려고).
 
@@ -35,7 +35,7 @@ pub enum KeyAction {
     Close,
 }
 
-/// 키를 담아 `Debug`를 두지 않는다 (D014)
+/// 키를 담아 `Debug`를 두지 않는다 (DBR D014)
 pub struct KeyDialog {
     main: String,
     back: String,
@@ -152,7 +152,7 @@ impl KeyDialog {
                         self.status = Status::Saving;
                         action = KeyAction::Delete;
                     }
-                    // 되돌릴 수 없는 [삭제]에는 Enter를 주지 않는다 (D074)
+                    // 되돌릴 수 없는 [삭제]에는 Enter를 주지 않는다 (DBR D074)
                     if ui.add(keyed("취소", "Esc")).clicked() {
                         self.confirm_delete = false;
                     }
@@ -166,7 +166,7 @@ impl KeyDialog {
     }
 }
 
-/// 갱신 주기 입력값 검사 (원본 【6-42】 `ok`)
+/// 갱신 주기 입력값 검사 (원본 【6-46】 `ok`)
 pub fn parse_interval(text: &str) -> Result<u64, &'static str> {
     let value: i64 = text.trim().parse().ok().ok_or("숫자를 입력해주세요.")?;
     u64::try_from(value)
@@ -191,7 +191,7 @@ fn parse_schedule(fields: &[String; 5]) -> Result<NaiveDateTime, &'static str> {
 /// 예약 시각과 함께 정한 중지 시각 (정하지 않으면 `None`, DBR D122)
 pub type Booking = (NaiveDateTime, Option<NaiveDateTime>);
 
-/// 예약 시각 검사 (원본 【6-44】【6-46】 `ok`). `until`: 시작 예약에 함께 정한 중지 시각
+/// 예약 시각 검사 (원본 【6-26】【6-28】 `ok`). `until`: 시작 예약에 함께 정한 중지 시각
 pub fn check_schedule(
     fields: &[String; 5],
     until: Option<&[String; 5]>,
@@ -240,7 +240,7 @@ fn error_line(ui: &mut Ui, error: Option<&str>) {
     }
 }
 
-/// 대화상자 틀: 가운데에서 제목 줄을 끈 만큼 옮겨 연다 (D072).
+/// 대화상자 틀: 가운데에서 제목 줄을 끈 만큼 옮겨 연다 (DBR D072).
 /// Modal은 바깥 판까지 한 덩어리라 egui의 창 옮기기를 쓸 수 없어, 옮긴 양을 따로 둔다.
 pub fn modal(ctx: &egui::Context, name: &str) -> Modal {
     let id = Id::unique(name);
@@ -272,7 +272,7 @@ fn close_button(ui: &mut Ui) -> bool {
     ui.button("×").on_hover_text("닫기 (Esc)").clicked()
 }
 
-/// 단추 글자 뒤에 그 단추를 누르는 키 이름을 흐리게 붙인다 (D074)
+/// 단추 글자 뒤에 그 단추를 누르는 키 이름을 흐리게 붙인다 (DBR D074)
 pub fn keyed(text: &str, key: &str) -> Button<'static> {
     Button::new((
         egui::RichText::new(text),
@@ -335,7 +335,7 @@ fn ok_cancel_if(ui: &mut Ui, ready: bool, ok: &str, cancel: &str) -> Option<bool
     pressed
 }
 
-/// 갱신 주기 창 (원본 【6-42】)
+/// 갱신 주기 창 (원본 【6-46】)
 pub struct IntervalDialog {
     text: String,
     error: Option<&'static str>,
@@ -454,7 +454,7 @@ fn schedule_row(ui: &mut Ui, fields: &mut [String; 5]) {
     });
 }
 
-/// 예약 창: 시작 또는 중지 (원본 【6-44】【6-46】)
+/// 예약 창: 시작 또는 중지 (원본 【6-26】【6-28】)
 pub struct ScheduleDialog {
     start: bool,
     fields: [String; 5],
@@ -644,8 +644,8 @@ pub const CORNER: [Span; 4] = [
 ];
 const CORNER_END: &str = " )";
 
-/// 프로그램 정보 창의 절: 제목과 항목들 (원본 【6-50】). 원본과 다른 곳:
-/// Qt·PySide6 LGPL 단락 없음(D015), 인증키 보관 항목은 OS 보관소(D032), 절전 안내 추가(D044),
+/// 프로그램 정보 창의 절: 제목과 항목들 (원본 【6-48】). 원본과 다른 곳:
+/// Qt·PySide6 LGPL 단락 없음(DBR D015), 인증키 보관 항목은 OS 보관소(DBR D032), 절전 안내 추가(DBR D044),
 /// 사용 라이브러리 이름과 글꼴 고지.
 pub const INFO: [(&str, &[&[Span]]); 3] = [
     (
@@ -754,7 +754,7 @@ fn spans(ui: &mut Ui, parts: &[Span]) {
 pub fn corner(ui: &mut Ui) {
     ui.spacing_mut().item_spacing.x = 0.0;
     ui.style_mut().override_text_style = Some(TextStyle::Small);
-    // 메뉴와 겨루지 않게 흐린 글자색, 링크는 링크 색 그대로 (D091)
+    // 메뉴와 겨루지 않게 흐린 글자색, 링크는 링크 색 그대로 (DBR D091)
     let weak = ui.visuals().weak_text_color();
     ui.add_space(8.0);
     ui.label(egui::RichText::new(CORNER_END).color(weak));
@@ -766,7 +766,7 @@ pub fn corner(ui: &mut Ui) {
     }
 }
 
-/// 프로그램 정보 창 (원본 【6-50】). `kogl`: 공공누리 마크 (원본 픽셀 수를 그대로 화면 크기로).
+/// 프로그램 정보 창 (원본 【6-48】). `kogl`: 공공누리 마크 (원본 픽셀 수를 그대로 화면 크기로).
 /// [라이선스 전문 폴더 열기]를 누르면 `true`.
 pub fn program_info(
     ctx: &egui::Context,
@@ -825,7 +825,7 @@ pub fn program_info(
                 if let Some(mark) = kogl {
                     ui.add_space(8.0);
                     ui.vertical_centered(|ui| {
-                        // 원본처럼 늘이거나 줄이지 않는다 (공공누리 마크, D015)
+                        // 원본처럼 늘이거나 줄이지 않는다 (공공누리 마크, DBR D015)
                         ui.add(egui::Image::new(mark).fit_to_exact_size(mark.resolution_vec2()));
                     });
                 }
@@ -848,7 +848,7 @@ pub fn program_info(
     licenses
 }
 
-/// API 현황 표의 구분 (원본 【6-49】, `Endpoint::ALL` 순)
+/// API 현황 표의 구분 (원본 【6-47】, `Endpoint::ALL` 순)
 pub const API_LABELS: [&str; 5] = [
     "운행 출발 판정 API",
     "종점 도착 판정 API",
@@ -1015,7 +1015,7 @@ pub fn manual(ctx: &egui::Context, section: &mut usize) -> bool {
     open && !response.should_close()
 }
 
-/// 단축키 창 (F11). (단축키, 하는 일). 닫으면 `false`
+/// 단축키 창 (DBR F11). (단축키, 하는 일). 닫으면 `false`
 pub fn shortcuts(ctx: &egui::Context, keys: &[(String, &str)]) -> bool {
     let mut open = true;
     let response = modal(ctx, "shortcuts").show(ctx, |ui| {
@@ -1173,16 +1173,16 @@ mod tests {
         assert_eq!(confirm_enter(3), Some(true));
     }
 
-    /// 원본 【6-50】 글자만 이어 붙인 것 (HTML 태그·줄바꿈 제거)
+    /// 원본 【6-48】 글자만 이어 붙인 것 (HTML 태그·줄바꿈 제거)
     fn original_info() -> String {
         let source = include_str!("../../../Seoul_Bus_Drive_Recorder_v1_23.py");
         let start = source
             .find("def _show_program_info")
-            .expect("원본 【6-50】");
+            .expect("원본 【6-48】");
         let end = start
             + source[start..]
                 .find("inner = QWidget()")
-                .expect("원본 【6-50】");
+                .expect("원본 【6-48】");
         let mut text = String::new();
         for line in source[start..end].lines() {
             if let (Some(a), Some(b)) = (line.find('"'), line.rfind('"'))
@@ -1221,7 +1221,7 @@ mod tests {
     #[test]
     fn dialogs_info_matches_original_except_known_changes() {
         let original = original_info();
-        // 원본과 달라진 항목 (D015 LGPL 삭제, D032 인증키 보관, D044 절전, Rust 라이브러리·글꼴)
+        // 원본과 달라진 항목 (DBR D015 LGPL 삭제, DBR D032 인증키 보관, DBR D044 절전, Rust 라이브러리·글꼴)
         let changed = [
             "PC가 절전 상태이면",
             "OS 보관소",

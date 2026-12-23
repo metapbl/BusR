@@ -1,7 +1,7 @@
-//! 메인 창: 메뉴, 기록 표, 로그, 작업 스레드와 주고받기 (원본 【6-1】【6-3】~【6-6】, F11).
+//! 메인 창: 메뉴, 기록 표, 로그, 작업 스레드와 주고받기 (원본 【6-1】【6-3】~【6-6】, DBR F11).
 //!
 //! 화면 스레드는 네트워크·파일 작업을 하지 않는다: 노선 조회·저장·ini 쓰기는 작업 스레드 명령으로,
-//! OS 보관소 쓰기·지우기는 짧은 스레드로 (D025).
+//! OS 보관소 쓰기·지우기는 짧은 스레드로 (DBR D025).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -36,13 +36,13 @@ use crate::map::{self, Icons, RouteMap};
 use crate::search::{ADD_KEY, SearchAction, SearchDialog};
 use crate::theme::{self, System};
 
-/// 가장 작은 글자 크기: 9pt (96dpi에서 12px, F11)
+/// 가장 작은 글자 크기: 9pt (96dpi에서 12px, DBR F11)
 pub const MIN_TEXT: f32 = 12.0;
 /// 본문·단추 글자 크기 (OS 텍스트 크기 100%일 때)
 const BODY: f32 = 13.5;
 
-/// 메뉴 항목 (F11 메뉴 재편, D049). 기록 중이면 [기록]의 앞 두 항목은 "기록 중지"·"예약 기록 중지".
-/// 노선 고르기는 메뉴가 아니라 지도 왼쪽 노선 목록이다 (D085).
+/// 메뉴 항목 (DBR F11 메뉴 재편, DBR D049). 기록 중이면 [기록]의 앞 두 항목은 "기록 중지"·"예약 기록 중지".
+/// 노선 고르기는 메뉴가 아니라 지도 왼쪽 노선 목록이다 (DBR D085).
 pub const MENU_RECORD: [&str; 4] = [
     "기록 시작",
     "예약 기록 시작",
@@ -68,26 +68,26 @@ pub const MENU_HELP: [&str; 4] = ["단축키", "API 현황 보기", "프로그�
 pub const MENUS: [&str; 4] = ["기록", "노선 검색", "설정", "도움말"];
 /// 노선 목록의 종류 색 점 지름 (점)
 const DOT: f32 = 10.0;
-/// 노선 목록 패널 폭 (D085)
+/// 노선 목록 패널 폭 (DBR D085)
 const ROUTES_W: f32 = 140.0;
 /// 노선 목록이 비었을 때 (D013)
 const NO_ROUTES: &str = "[노선 검색]에서 노선을 고르세요";
 /// 접은 노선 목록: 펼치기 단추만
 const FOLDED_W: f32 = 36.0;
 
-/// 창 최소 크기 (D088): 노선 목록·지도 몫·기록 표 최소 폭이 들어가고, 1366×768 화면에 들어간다
+/// 창 최소 크기 (DBR D088): 노선 목록·지도 몫·기록 표 최소 폭이 들어가고, 1366×768 화면에 들어간다
 pub const MIN_WINDOW: [f32; 2] = [1100.0, 680.0];
-/// 로그 칸 아래 여백 (D091)
+/// 로그 칸 아래 여백 (DBR D091)
 const LOG_BOTTOM: f32 = 8.0;
-/// 펼친 로그 패널을 끌어 줄여도 보이는 로그 줄 수 (D097)
+/// 펼친 로그 패널을 끌어 줄여도 보이는 로그 줄 수 (DBR D097)
 const LOG_MIN_LINES: usize = 3;
-/// 기록 표가 비켜 줘야 하는 지도 몫 (D088)
+/// 기록 표가 비켜 줘야 하는 지도 몫 (DBR D088)
 const CENTER_MIN: f32 = 600.0;
 const RECORDS_MIN: f32 = 360.0;
 /// 기록 표 처음 폭
 const RECORDS_W: f32 = 560.0;
 
-/// 기록 시작 때 안내 (D044·D088·D090): 막는 것과 못 막는 것, 그래서 하지 말 것
+/// 기록 시작 때 안내 (DBR D044·D088·D090): 막는 것과 못 막는 것, 그래서 하지 말 것
 const SLEEP_NOTE: &str = "(주의) 기록 중 자동 절전은 프로그램이 차단하지만, 노트북 덮개를 닫거나 직접 절전모드를 실행하면 그동안 기록되지 않습니다.";
 
 const RECORD_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
@@ -102,7 +102,7 @@ struct Row {
     status: String,
 }
 
-/// 메뉴바 상태 줄 (D083): 기록 중인지, 마지막·다음 갱신, 예약
+/// 메뉴바 상태 줄 (DBR D083): 기록 중인지, 마지막·다음 갱신, 예약
 #[derive(Clone, Copy)]
 struct Status {
     recording: bool,
@@ -113,7 +113,7 @@ struct Status {
 }
 
 impl Status {
-    /// 보일 글과 경고 여부: 다음 갱신 예정에서 60초를 넘기면 경고 (깨어남 판정과 같은 여유, D044)
+    /// 보일 글과 경고 여부: 다음 갱신 예정에서 60초를 넘기면 경고 (깨어남 판정과 같은 여유, DBR D044)
     fn line(&self, now: NaiveDateTime) -> (String, bool) {
         let day = |t: NaiveDateTime| t.format("%Y-%m-%d %H:%M").to_string();
         let (mut text, warn) = match self.refreshed {
@@ -163,7 +163,7 @@ pub struct App {
     worker: Option<JoinHandle<()>>,
     log: Log,
     log_open: bool,
-    /// 노선 ID → 노선 종류 코드 (노선 목록 묶음·색 점, D085)
+    /// 노선 ID → 노선 종류 코드 (노선 목록 묶음·색 점, DBR D085)
     route_types: HashMap<String, String>,
     /// 노선 목록 패널이 펼쳐져 있다
     routes_open: bool,
@@ -185,7 +185,7 @@ pub struct App {
     tick: Instant,
     departs: Vec<Row>,
     arrives: Vec<Row>,
-    /// 지금 쓰는 인증키 (OS 보관소에 못 넣었으면 메모리에만, D046)
+    /// 지금 쓰는 인증키 (OS 보관소에 못 넣었으면 메모리에만, DBR D046)
     keys: Keys,
     /// OS 보관소에 키가 있다 ([삭제]를 보인다)
     stored: bool,
@@ -194,7 +194,7 @@ pub struct App {
     loading_keys: bool,
     /// 보관소 조작 스레드의 결과
     vault: (Sender<Vault>, Receiver<Vault>),
-    /// 확인만 있는 안내창 (D046, 원본 경고 팝업)
+    /// 확인만 있는 안내창 (DBR D046, 원본 경고 팝업)
     notice: Option<String>,
     interval_dialog: Option<IntervalDialog>,
     schedule_dialog: Option<ScheduleDialog>,
@@ -206,13 +206,13 @@ pub struct App {
     /// 시작·중지 예약 시각 (작업 스레드도 같은 값을 들고 시각이 되면 알린다)
     start_at: Option<NaiveDateTime>,
     stop_at: Option<NaiveDateTime>,
-    /// 사용자가 고른 기록 표 폭: 창을 줄였다 키워도 이 폭으로 돌아온다 (D088)
+    /// 사용자가 고른 기록 표 폭: 창을 줄였다 키워도 이 폭으로 돌아온다 (DBR D088)
     records_w: f32,
-    /// 기록 중 마지막 갱신과 다음 갱신 예정 (상태 줄, D083)
+    /// 기록 중 마지막 갱신과 다음 갱신 예정 (상태 줄, DBR D083)
     refreshed: Option<(NaiveDateTime, NaiveDateTime)>,
-    /// 실행 시 자동 기록 시작이 아직 남았다 (첫 노선 준비 때 한 번, 원본 【6-28】)
+    /// 실행 시 자동 기록 시작이 아직 남았다 (첫 노선 준비 때 한 번, DBR 원본 【6-28】)
     autostart: bool,
-    /// 기록 중 OS 절전 방지 (D044). 놓으면 풀린다
+    /// 기록 중 OS 절전 방지 (DBR D044). 놓으면 풀린다
     awake: Option<keepawake::KeepAwake>,
     /// 종료를 확인했다 (다음 닫기 요청은 그대로 닫는다)
     quitting: bool,
@@ -228,7 +228,7 @@ pub struct App {
     diag: Option<Diag>,
 }
 
-/// 속도 진단 (PRD §5 멈춤 측정, D054): 실행부터 첫 화면·노선목록 준비까지, 한 장 그리는 데 100ms를 넘긴 횟수
+/// 속도 진단 (PRD §5 멈춤 측정, DBR D054): 실행부터 첫 화면·노선목록 준비까지, 한 장 그리는 데 100ms를 넘긴 횟수
 pub struct Diag {
     started: Instant,
     shown: bool,
@@ -263,7 +263,7 @@ impl Diag {
         })
     }
 
-    /// 첫 노선목록 준비 (원본 "노선 초기화 완료")
+    /// 첫 노선목록 준비 (DBR 원본 "노선 초기화 완료")
     fn routes_ready(&mut self) -> Option<String> {
         (!self.routes).then(|| {
             self.routes = true;
@@ -272,7 +272,7 @@ impl Diag {
     }
 }
 
-/// [도움말] 창 (원본 【6-49】【6-50】, F11 단축키)
+/// [도움말] 창 (원본 【6-47】【6-48】, 단축키는 DBR F11)
 enum Help {
     /// 사용 설명에서 고른 항목 (DBR D116)
     Manual(usize),
@@ -282,7 +282,7 @@ enum Help {
     Info,
 }
 
-/// 예·아니오 확인 창이 묻는 것 (원본 【6-24】【6-31】【6-44】【6-51】)
+/// 예·아니오 확인 창이 묻는 것 (원본 【6-26】【6-31】【6-35】【6-49】)
 #[derive(Clone, Copy)]
 enum Confirm {
     /// 시작 예약이 있는데 [기록 시작]
@@ -318,7 +318,7 @@ impl Confirm {
 
 /// OS 보관소 조작 결과
 enum Vault {
-    /// 시작 때 읽기. 실패하면 키 없이 시작하고 안내한다 (D046)
+    /// 시작 때 읽기. 실패하면 키 없이 시작하고 안내한다 (DBR D046)
     Loaded {
         keys: Keys,
         notice: Option<&'static str>,
@@ -469,7 +469,7 @@ impl App {
         self.log.push(Local::now().time(), text);
     }
 
-    /// 노선 준비 끝 (원본 【6-20】 `_init_route_map_panels`)
+    /// 노선 준비 끝 (DBR 원본 【6-20】 `_init_route_map_panels`)
     fn routes_ready(&mut self, types: HashMap<String, String>) {
         self.route_types.extend(types);
         let selected = &self.config.selected;
@@ -640,7 +640,7 @@ impl App {
                     self.stored = !keys.main.is_empty();
                     self.notice = notice.map(str::to_owned);
                     self.use_keys(keys);
-                    // 키가 없으면 조회하지 않는다: 노선마다 실패 경고만 쌓인다. 키를 넣으면 그때 조회 (D087)
+                    // 키가 없으면 조회하지 않는다: 노선마다 실패 경고만 쌓인다. 키를 넣으면 그때 조회 (DBR D087)
                     if self.has_key() {
                         self.load_routes();
                     } else {
@@ -662,7 +662,7 @@ impl App {
                     };
                     self.use_keys(keys);
                     self.note(&format!("인증키 등록 완료 (메인: 설정됨, 보조: {back})"));
-                    // 새 키로 노선을 다시 조회 (기록 중이 아닐 때만, 원본 【6-18】)
+                    // 새 키로 노선을 다시 조회 (기록 중이 아닐 때만, DBR 원본 【6-18】)
                     if !self.recording() {
                         self.load_routes();
                     }
@@ -888,13 +888,13 @@ impl App {
         !self.departs.is_empty() || !self.arrives.is_empty()
     }
 
-    /// 원본 【6-30】
+    /// 원본 【6-34】
     fn clear_records(&mut self) {
         self.departs.clear();
         self.arrives.clear();
     }
 
-    /// 이전 기록이 있으면 묻고 시작 (원본 【6-24】 ②③)
+    /// 이전 기록이 있으면 묻고 시작 (원본 【6-31】 ②)
     fn start_record(&mut self) {
         if self.has_records() {
             self.confirm = Some(Confirm::PreviousRecords);
@@ -903,7 +903,7 @@ impl App {
         }
     }
 
-    /// 시작 예약 등록 (원본 【6-44】 `ok` 뒤). 중지 시각도 정했으면 함께 (DBR D122)
+    /// 시작 예약 등록 (원본 【6-26】 `ok` 뒤). 중지 시각도 정했으면 함께 (DBR D122)
     fn schedule_start(&mut self, (at, until): dialogs::Booking) {
         self.start_at = Some(at);
         self.send(Command::ScheduleStart(Some(at)));
@@ -920,7 +920,7 @@ impl App {
         }
     }
 
-    /// 중지 예약 등록 (원본 【6-46】 `ok` 뒤)
+    /// 중지 예약 등록 (원본 【6-28】 `ok` 뒤)
     fn schedule_stop(&mut self, at: NaiveDateTime) {
         self.stop_at = Some(at);
         self.send(Command::ScheduleStop(Some(at)));
@@ -938,7 +938,7 @@ impl App {
         self.send(Command::ScheduleStop(None));
     }
 
-    /// [예약 기록 시작] 메뉴 4가지 (원본 【6-43】)
+    /// [예약 기록 시작] 메뉴 4가지 (원본 【6-25】)
     fn schedule_menu(&mut self) {
         if self.start_at.is_some() {
             self.cancel_start();
@@ -962,7 +962,7 @@ impl App {
         self.note("운행 횟수 · 교대 설정을 저장했습니다.");
     }
 
-    /// 실행 시 자동 기록 시작 (원본 【6-28】): 첫 노선 준비 뒤 한 번, 키가 있을 때만
+    /// 실행 시 자동 기록 시작 (DBR 원본 【6-28】): 첫 노선 준비 뒤 한 번, 키가 있을 때만
     fn auto_start(&mut self) {
         if !std::mem::take(&mut self.autostart) || !self.has_key() {
             return;
@@ -975,7 +975,7 @@ impl App {
         self.send(Command::Start);
     }
 
-    /// 기록 중 절전 방지 (D044): 화면은 꺼져도 되고 유휴 절전만 막는다.
+    /// 기록 중 절전 방지 (DBR D044): 화면은 꺼져도 되고 유휴 절전만 막는다.
     /// Windows는 부른 스레드에 걸리므로 화면 스레드에서 걸고 푼다.
     fn keep_awake(&mut self) {
         match keepawake::Builder::default()
@@ -987,7 +987,7 @@ impl App {
         {
             Ok(awake) => {
                 self.awake = Some(awake);
-                // 그 순간의 일이 아니라 늘 해당하는 안내라 시각 없이 (D090)
+                // 그 순간의 일이 아니라 늘 해당하는 안내라 시각 없이 (DBR D090)
                 self.log.push_plain(SLEEP_NOTE);
             }
             Err(e) => self.note(&format!(
@@ -996,7 +996,7 @@ impl App {
         }
     }
 
-    /// [기록 시작]/[기록 중지] (원본 【6-24】【6-31】)
+    /// [기록 시작]/[기록 중지] (원본 【6-31】【6-35】)
     fn toggle_record(&mut self) {
         self.confirm = Some(if self.recording() {
             if self.stop_at.is_some() {
@@ -1012,7 +1012,7 @@ impl App {
         });
     }
 
-    /// 노선 목록 체크 (원본 【6-20-3】)
+    /// 노선 목록 체크 (DBR 원본 【6-20-3】)
     fn check_route(&mut self, id: &str, name: &str, checked: bool) {
         self.config.check_route(id, checked);
         self.save_config();
@@ -1096,14 +1096,14 @@ impl App {
         });
     }
 
-    /// 노선 목록 패널 (D085·D013·D023): 고른 노선을 더한 순서대로(DBR은 종류별 묶음), 체크 = 기록 대상, 체크한 노선 줄 누름 = 그 노선 지도, [✕] = 목록에서 삭제
+    /// 노선 목록 패널 (DBR D085, D013·D023): 고른 노선을 더한 순서대로(DBR은 종류별 묶음), 체크 = 기록 대상, 체크한 노선 줄 누름 = 그 노선 지도, [✕] = 목록에서 삭제
     fn route_panel(&mut self, ui: &mut Ui) {
         if !self.routes_open {
             Panel::left("routes_folded")
                 .resizable(false)
                 .exact_size(FOLDED_W * text_k(ui))
                 .show(ui, |ui| {
-                    // 펼칠 방향과 무엇이 접혀 있는지 (D096)
+                    // 펼칠 방향과 무엇이 접혀 있는지 (DBR D096)
                     if ui
                         .small_button(RichText::new("▶\n노\n선\n목\n록").small())
                         .on_hover_text("노선 목록 펼치기")
@@ -1124,7 +1124,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.strong("노선 목록");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // 접힐 방향과 글자 (D096)
+                        // 접힐 방향과 글자 (DBR D096)
                         if ui
                             .small_button(RichText::new("◀ 접기").small())
                             .on_hover_text("노선 목록 접기")
@@ -1153,7 +1153,7 @@ impl App {
         }
     }
 
-    /// 노선 한 줄 (D085·D089): 체크한 노선은 속찬 점·굵은 이름, 안 한 노선은 빈 점·흐린 이름,
+    /// 노선 한 줄 (DBR D085·D089): 체크한 노선은 속찬 점·굵은 이름, 안 한 노선은 빈 점·흐린 이름,
     /// 지금 지도로 보는 노선은 줄 전체 배경. 체크 상자·점·이름은 줄 가운데에 맞춘다
     fn route_row(&mut self, ui: &mut Ui, id: &str, name: &str, unlocked: bool, panel_w: f32) {
         let checked = self.config.selected.iter().any(|(i, _)| i == id);
@@ -1194,7 +1194,7 @@ impl App {
             let rtype = self.route_types.get(id);
             let color = rtype.map_or(weak, |t| map::route_color(t));
             if checked {
-                // 테두리: 노선 색의 대비가 3:1에 못 미쳐도 점이 배경과 갈리게 (D050)
+                // 테두리: 노선 색의 대비가 3:1에 못 미쳐도 점이 배경과 갈리게 (DBR D050)
                 ui.painter()
                     .circle(dot.center(), d / 2.0, color, Stroke::new(1.0, text));
             } else {
@@ -1243,7 +1243,7 @@ impl App {
         }
     }
 
-    /// 체크한 노선이 없을 때 지도 자리: 목록의 노선 카드, 누르면 체크 (D085)
+    /// 체크한 노선이 없을 때 지도 자리: 목록의 노선 카드, 누르면 체크 (DBR D085)
     fn route_cards(&mut self, ui: &mut Ui) {
         ui.add_space(ui.available_height() * 0.12);
         let empty = self.config.list.is_empty();
@@ -1340,7 +1340,7 @@ impl App {
             let names: Vec<String> = self.config.list.iter().map(|(_, n)| n.clone()).collect();
             self.rules_dialog = Some(RulesDialog::new(&names, &self.config.rules));
         }
-        // 테마는 위 설정들과 같은 묶음 (D075)
+        // 테마는 위 설정들과 같은 묶음 (DBR D075)
         ui.menu_button(MENU_SETTINGS[5], |ui| {
             for (label, theme) in MENU_THEME {
                 if tick(ui, self.config.theme == theme, label, true).clicked() {
@@ -1372,7 +1372,7 @@ impl App {
                 self.log.stop_saving();
             }
         }
-        // 원본: 인증키가 없으면 켤 수 없다
+        // DBR 원본: 인증키가 없으면 켤 수 없다
         let autostart = self.config.autostart && self.has_key();
         let has_key = self.has_key();
         let toggled = ui
@@ -1391,7 +1391,7 @@ impl App {
     fn log_panel(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("  로그  ").strong());
-            // 상태 줄 (D083·D088): 로그 머리 줄, 경고면 경고색
+            // 상태 줄 (DBR D083·D088): 로그 머리 줄, 경고면 경고색
             let status = Status {
                 recording: self.recording(),
                 refreshed: self.refreshed,
@@ -1406,7 +1406,7 @@ impl App {
                 ui.label(text);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // 접힐·펼칠 방향과 글자 (D096)
+                // 접힐·펼칠 방향과 글자 (DBR D096)
                 let fold = if self.log_open {
                     "▼ 접기"
                 } else {
@@ -1463,7 +1463,7 @@ impl App {
     }
 }
 
-/// 표 한 줄 (D073): 머리글은 바탕색·아래 선, 몸통은 `stripe`면 바탕색. 열 사이에 얇은 선.
+/// 표 한 줄 (DBR D073): 머리글은 바탕색·아래 선, 몸통은 `stripe`면 바탕색. 열 사이에 얇은 선.
 /// 칸은 `widths` 폭 그대로(넘는 글자는 잘림) 가운데 맞춤, `widths`보다 많은 칸은 남은 폭에 왼쪽 맞춤
 pub fn table_row(
     ui: &mut Ui,
@@ -1566,7 +1566,7 @@ pub fn tick_box(ui: &Ui, icon: egui::Rect, on: bool, round: bool, enabled: bool,
     }
 }
 
-/// Windows 11식 체크 상자(`round`면 라디오 단추): 꺼지면 흐린 테두리, 켜지면 강조색 채움에 흰 표시 (D075).
+/// Windows 11식 체크 상자(`round`면 라디오 단추): 꺼지면 흐린 테두리, 켜지면 강조색 채움에 흰 표시 (DBR D075).
 /// egui 메뉴는 상자 테두리를 지워 꺼진 상자가 안 보이므로 직접 그린다. 누르면 `clicked()`
 pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
     let box_w = ui.spacing().icon_width;
@@ -1608,8 +1608,8 @@ pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
     response
 }
 
-/// 기록 표: 굵은 제목, 머리글 줄, 줄무늬 행. 글자는 가장 작은 크기 (D073)
-/// 기록 표 폭: 고른 폭, 단 지도 몫을 남기고 최소 폭은 지킨다 (D088)
+/// 기록 표: 굵은 제목, 머리글 줄, 줄무늬 행. 글자는 가장 작은 크기 (DBR D073)
+/// 기록 표 폭: 고른 폭, 단 지도 몫을 남기고 최소 폭은 지킨다 (DBR D088)
 fn records_width(wanted: f32, available: f32) -> f32 {
     wanted.min(available - CENTER_MIN).max(RECORDS_MIN)
 }
@@ -1621,7 +1621,7 @@ fn log_rows_height(ui: &Ui, n: usize) -> f32 {
     (ui.text_style_height(&TextStyle::Small) + ui.spacing().item_spacing.y) * n
 }
 
-/// 펼친 로그 패널의 최소 높이: 머리 줄 + 로그 [`LOG_MIN_LINES`]줄 + 아래 여백 + 테두리 (D097)
+/// 펼친 로그 패널의 최소 높이: 머리 줄 + 로그 [`LOG_MIN_LINES`]줄 + 아래 여백 + 테두리 (DBR D097)
 fn log_min_height(ui: &Ui) -> f32 {
     let margin = egui::Frame::side_top_panel(ui.style())
         .total_margin()
@@ -1634,7 +1634,7 @@ fn log_min_height(ui: &Ui) -> f32 {
         + margin
 }
 
-/// 로그 패널의 최대 높이: 남은 높이에서 지도 몫 최소 높이를 뺀 만큼 (D098)
+/// 로그 패널의 최대 높이: 남은 높이에서 지도 몫 최소 높이를 뺀 만큼 (DBR D098)
 fn log_max_height(ui: &Ui) -> f32 {
     let margin = egui::Frame::central_panel(ui.style())
         .total_margin()
@@ -1643,7 +1643,7 @@ fn log_max_height(ui: &Ui) -> f32 {
     ui.available_height() - margin - map::min_height(ui)
 }
 
-/// 로그 줄. 다른 화면과 같은 글꼴, 마지막 줄이 창 아래 가장자리에 붙지 않게 아래 여백 (D091).
+/// 로그 줄. 다른 화면과 같은 글꼴, 마지막 줄이 창 아래 가장자리에 붙지 않게 아래 여백 (DBR D091).
 fn log_lines(ui: &mut Ui, lines: &[&str]) {
     let row = ui.text_style_height(&TextStyle::Small);
     // 온전한 줄만 들어가는 높이: 맨 아래에 맞추면 남는 높이만큼 첫 줄이 잘려 보인다
@@ -1665,7 +1665,7 @@ fn log_lines(ui: &mut Ui, lines: &[&str]) {
     ui.expand_to_include_rect(ui.max_rect());
 }
 
-/// 기록 표 패널 (D088). egui는 지난 화면의 폭을 기억해 창을 줄였다 키우면 작은 폭에 머문다:
+/// 기록 표 패널 (DBR D088). egui는 지난 화면의 폭을 기억해 창을 줄였다 키우면 작은 폭에 머문다:
 /// 고른 폭(`wanted`)을 따로 두고 매번 그 폭으로 되돌린다. 사용자가 끌어 바꾸면 그 폭이 고른 폭. 보인 폭을 돌려준다
 fn records_panel(ui: &mut Ui, wanted: &mut f32, add: impl FnOnce(&mut Ui)) -> f32 {
     let width = records_width(*wanted, ui.available_width());
@@ -1703,7 +1703,7 @@ fn loading_keys_card(ui: &mut Ui) {
     });
 }
 
-/// 인증키가 없을 때 지도 자리 (D087). [인증키 입력]을 누르면 true
+/// 인증키가 없을 때 지도 자리 (DBR D087). [인증키 입력]을 누르면 true
 fn no_key_card(ui: &mut Ui) -> bool {
     ui.add_space(ui.available_height() * 0.25);
     ui.vertical_centered(|ui| {
@@ -1766,7 +1766,7 @@ impl eframe::App for App {
         {
             self.note(&line);
         }
-        // 창 닫기는 묻고 닫는다 (원본 【6-51】)
+        // 창 닫기는 묻고 닫는다 (원본 【6-49】)
         if ui.input(|i| i.viewport().close_requested()) && !self.quitting {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1785,7 +1785,7 @@ impl eframe::App for App {
         {
             self.open(&path, true);
         }
-        // 메뉴바는 한 단계 올린 바탕으로 본문과 가른다 (D073)
+        // 메뉴바는 한 단계 올린 바탕으로 본문과 가른다 (DBR D073)
         let menu_frame = egui::Frame::side_top_panel(ui.style()).fill(ui.visuals().faint_bg_color);
         Panel::top("menu")
             .frame(menu_frame)
@@ -1835,7 +1835,7 @@ impl eframe::App for App {
                 self.route_cards(ui);
                 return;
             }
-            // 머리 줄: 노선 제목 한 줄 (D085)
+            // 머리 줄: 노선 제목 한 줄 (DBR D085)
             ui.horizontal(|ui| {
                 let shown = self.map_route.as_ref().and_then(|n| self.maps.get(n));
                 if let Some(route) = shown {
@@ -1863,7 +1863,7 @@ impl eframe::App for App {
         false
     }
 
-    /// 원본 【6-51】: 마지막 저장, 분석이 끝나기를 기다린다.
+    /// 원본 【6-49】: 마지막 저장, 분석이 끝나기를 기다린다.
     fn on_exit(&mut self) {
         self.send(Command::Quit);
         if let Some(worker) = self.worker.take() {
@@ -1936,7 +1936,7 @@ fn focus_ring(ctx: &egui::Context) {
     );
 }
 
-/// Arche 라이트·다크 색 (D020: 고대비는 따르지 않음, 강조색은 Windows 기본 파랑)
+/// Arche 라이트·다크 색 (DBR D020: 고대비는 따르지 않음, 강조색은 Windows 기본 파랑)
 fn arche_visuals(theme: egui::Theme) -> egui::Visuals {
     let dark = theme == egui::Theme::Dark;
     let c = theme::derive(if dark { &System::DARK } else { &System::LIGHT }, false);
@@ -1980,7 +1980,7 @@ fn arche_visuals(theme: egui::Theme) -> egui::Visuals {
 fn arche_sizes(style: &mut egui::Style) {
     let (x, y) = (dip(theme::INPUT_PADDING_X), dip(theme::INPUT_PADDING_Y));
     style.spacing.button_padding = egui::vec2(x.into(), y.into());
-    // 스크롤 영역 위아래 흐림(그라데이션)을 쓰지 않는다 (D073)
+    // 스크롤 영역 위아래 흐림(그라데이션)을 쓰지 않는다 (DBR D073)
     style.spacing.scroll.fade.strength = 0.0;
 }
 
@@ -1997,8 +1997,8 @@ fn theme_preference(theme: Theme) -> ThemePreference {
     }
 }
 
-/// 글자 크기: 모두 [`MIN_TEXT`] 이상 (F11 "9pt 이상")
-/// 글자 크기, `scale`은 OS 텍스트 크기 배율 (D018·D090). 지도 글자는 원 크기를 따르므로 여기 없다
+/// 글자 크기: 모두 [`MIN_TEXT`] 이상 (DBR F11 "9pt 이상")
+/// 글자 크기, `scale`은 OS 텍스트 크기 배율 (DBR D018·D090). 지도 글자는 원 크기를 따르므로 여기 없다
 fn text_styles(scale: f32) -> BTreeMap<TextStyle, FontId> {
     [
         (TextStyle::Small, FontId::proportional(MIN_TEXT * scale)),
@@ -2010,7 +2010,7 @@ fn text_styles(scale: f32) -> BTreeMap<TextStyle, FontId> {
     .into()
 }
 
-/// 글자 크기와 함께 체크 상자·줄 높이도 키운다 (D090)
+/// 글자 크기와 함께 체크 상자·줄 높이도 키운다 (DBR D090)
 fn text_scale(style: &mut egui::Style, scale: f32) {
     style.text_styles = text_styles(scale);
     style.spacing.icon_width *= scale;
@@ -2018,12 +2018,12 @@ fn text_scale(style: &mut egui::Style, scale: f32) {
     style.spacing.interact_size.y *= scale;
 }
 
-/// 지금 글자 배율: 글자에 맞춰 정한 폭(노선 목록·기록 표·입력 칸)에 곱한다 (D090)
+/// 지금 글자 배율: 글자에 맞춰 정한 폭(노선 목록·기록 표·입력 칸)에 곱한다 (DBR D090)
 pub fn text_k(ui: &Ui) -> f32 {
     TextStyle::Body.resolve(ui.style()).size / BODY
 }
 
-/// Windows 접근성 텍스트 크기(100~225%)를 배율로. 다른 OS·읽기 실패는 1 (D018·D090).
+/// Windows 접근성 텍스트 크기(100~225%)를 배율로. 다른 OS·읽기 실패는 1 (DBR D018·D090).
 /// 실행할 때 한 번 읽는다: 실행 중에 바꾸면 다시 켜야 반영된다
 fn os_text_scale() -> f32 {
     #[cfg(windows)]
@@ -2057,7 +2057,7 @@ fn parse_text_scale(out: &str) -> Option<f32> {
     Some((f32::from(percent) / 100.0).clamp(1.0, 2.25))
 }
 
-/// OS UI 글꼴 파일 후보 (D058): (라틴, 한글). 앞의 것부터 쓴다.
+/// OS UI 글꼴 파일 후보 (DBR D058): (라틴, 한글). 앞의 것부터 쓴다.
 /// 글꼴 파일과 그 안의 글꼴 번호 (.ttc)
 type Candidates = Vec<(PathBuf, u32)>;
 
@@ -2094,7 +2094,7 @@ fn font_candidates() -> (Candidates, Candidates) {
     }
 }
 
-/// OS 글꼴을 읽어 라틴 글꼴 뒤에 한글 글꼴을 잇는다 (D058). 한글 글꼴을 못 찾으면 `None`(egui 기본 글꼴).
+/// OS 글꼴을 읽어 라틴 글꼴 뒤에 한글 글꼴을 잇는다 (DBR D058). 한글 글꼴을 못 찾으면 `None`(egui 기본 글꼴).
 /// 창을 띄우기 전에 부른다.
 pub fn load_fonts() -> Option<FontDefinitions> {
     let read = |list: Candidates| {
@@ -2262,7 +2262,7 @@ mod tests {
 
     #[test]
     fn app_records_width_comes_back_after_window_grows() {
-        // 창을 줄이면 지도 몫을 남기고 줄고, 다시 키우면 고른 폭으로 돌아온다 (D088)
+        // 창을 줄이면 지도 몫을 남기고 줄고, 다시 키우면 고른 폭으로 돌아온다 (DBR D088)
         let wanted = 560.0;
         assert!((records_width(wanted, 1300.0) - wanted).abs() < f32::EPSILON);
         let small = records_width(wanted, 1000.0);
@@ -2275,7 +2275,7 @@ mod tests {
 
     #[test]
     fn app_records_panel_restores_width_in_real_frames() {
-        // egui가 기억한 폭을 실제로 덮어쓰는지: 창 1400 → 900 → 1400 (D088)
+        // egui가 기억한 폭을 실제로 덮어쓰는지: 창 1400 → 900 → 1400 (DBR D088)
         let ctx = egui::Context::default();
         let mut wanted = RECORDS_W;
         let frame = |w: f32, wanted: &mut f32| {
@@ -2421,7 +2421,7 @@ mod tests {
 
     #[test]
     fn app_log_panel_keeps_three_lines_when_shrunk() {
-        // 아래 끝까지 끌어 내려도 로그 3줄은 보인다 (D097)
+        // 아래 끝까지 끌어 내려도 로그 3줄은 보인다 (DBR D097)
         let ctx = egui::Context::default();
         let lines = ["한 줄"; 30];
         let screen = Some(egui::Rect::from_min_size(
@@ -2475,7 +2475,7 @@ mod tests {
 
     #[test]
     fn app_log_panel_leaves_map_min_height() {
-        // 로그를 위 끝까지 끌어 올려도 지도 몫 최소 높이는 남는다 (D098)
+        // 로그를 위 끝까지 끌어 올려도 지도 몫 최소 높이는 남는다 (DBR D098)
         let ctx = egui::Context::default();
         let screen = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -2525,7 +2525,7 @@ mod tests {
 
     #[test]
     fn app_no_key_card_offers_key_input() {
-        // 인증키가 없으면 지도 자리에 안내와 [인증키 입력] (D087)
+        // 인증키가 없으면 지도 자리에 안내와 [인증키 입력] (DBR D087)
         let ctx = egui::Context::default();
         let mut clicked = true;
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| clicked = no_key_card(ui));
@@ -2552,7 +2552,7 @@ mod tests {
 
     #[test]
     fn app_status_shows_recording_state() {
-        // 상태 줄 (D083): 기록 전·예약·기록 중·갱신 끊김
+        // 상태 줄 (DBR D083): 기록 전·예약·기록 중·갱신 끊김
         let t = |h, m, s| {
             chrono::NaiveDate::from_ymd_opt(2026, 12, 11)
                 .and_then(|d| d.and_hms_opt(h, m, s))
@@ -2596,7 +2596,7 @@ mod tests {
                 false
             )
         );
-        // 다음 갱신 예정에서 60초를 넘기면 경고 (깨어남 판정과 같은 여유, D044)
+        // 다음 갱신 예정에서 60초를 넘기면 경고 (깨어남 판정과 같은 여유, DBR D044)
         assert!(!running.line(t(9, 1, 25)).1);
         let (text, warn) = running.line(t(9, 3, 30));
         assert!(warn);
@@ -2608,7 +2608,7 @@ mod tests {
 
     #[test]
     fn app_text_scale_follows_windows_text_size() {
-        // reg query 출력에서 접근성 텍스트 크기(%)를 읽는다 (D018·D090)
+        // reg query 출력에서 접근성 텍스트 크기(%)를 읽는다 (DBR D018·D090)
         let out = "KEY\r\n    TextScaleFactor    REG_DWORD    0x96\r\n";
         assert_eq!(parse_text_scale(out), Some(1.5));
         assert_eq!(

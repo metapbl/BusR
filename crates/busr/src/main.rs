@@ -18,7 +18,7 @@ use std::time::Instant;
 use busr_core::config::Config;
 
 fn main() -> eframe::Result {
-    // 진단: 환경 변수 BUSR_DIAG가 있으면 실행부터의 시간과 느린 화면을 로그에 남긴다 (D054)
+    // 진단: 환경 변수 BUSR_DIAG가 있으면 실행부터의 시간과 느린 화면을 로그에 남긴다 (DBR D054)
     let diag = std::env::var_os("BUSR_DIAG").map(|_| app::Diag::new(Instant::now()));
     let title = format!(
         "서울시내버스 노선 운행기록 수집 프로그램 v{}",
@@ -35,7 +35,7 @@ fn main() -> eframe::Result {
     }
     let mut options = eframe::NativeOptions {
         viewport,
-        // 창 위치·크기: eframe이 모니터 목록에 맞춰 복원한다 (화면 밖이면 안으로, D061 수정)
+        // 창 위치·크기: eframe이 모니터 목록에 맞춰 복원한다 (화면 밖이면 안으로, DBR D061 수정)
         persist_window: true,
         persistence_path: Some(dir.join("Seoul_Bus_Window.ron")),
         ..Default::default()
@@ -62,7 +62,7 @@ fn main() -> eframe::Result {
 }
 
 /// 그래픽: Windows는 DirectX 12·OpenGL만 연다. Intel UHD 600 드라이버가 Vulkan을 여는 순간 접근 위반으로
-/// 꺼진 PC가 있었다 (D086). 환경 변수 `WGPU_BACKEND`가 있으면 그것을 따른다.
+/// 꺼진 PC가 있었다 (DBR D086). 환경 변수 `WGPU_BACKEND`가 있으면 그것을 따른다.
 fn graphics(wgpu: &mut eframe::egui_wgpu::WgpuConfiguration) {
     use eframe::wgpu::Backends;
     if cfg!(windows)
@@ -73,7 +73,7 @@ fn graphics(wgpu: &mut eframe::egui_wgpu::WgpuConfiguration) {
     }
 }
 
-/// 기록·설정 파일 폴더: 실행 파일 폴더, macOS는 .app이 있는 폴더 (D028).
+/// 기록·설정 파일 폴더: 실행 파일 폴더, macOS는 .app이 있는 폴더 (DBR D028).
 fn program_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
     let mut dir = exe.parent().map_or_else(PathBuf::new, PathBuf::from);
@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn graphics_skip_vulkan_on_windows() {
-        // 다른 PC(Intel UHD 600)에서 Vulkan을 여는 순간 접근 위반으로 꺼졌다 (D086)
+        // 다른 PC(Intel UHD 600)에서 Vulkan을 여는 순간 접근 위반으로 꺼졌다 (DBR D086)
         let mut wgpu = WgpuConfiguration::default();
         super::graphics(&mut wgpu);
         let WgpuSetup::CreateNew(setup) = &wgpu.wgpu_setup else {

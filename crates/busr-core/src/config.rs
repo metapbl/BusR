@@ -244,7 +244,7 @@ fn favorites(doc: &Doc) -> Option<Vec<Map<String, Value>>> {
     serde_json::from_str(doc.get("favorites", "data")?).ok()
 }
 
-/// 원본 `_ini_str_to_bool`
+/// DBR 원본 `_ini_str_to_bool`
 fn ini_bool(v: &str) -> bool {
     matches!(
         v.trim().to_lowercase().as_str(),

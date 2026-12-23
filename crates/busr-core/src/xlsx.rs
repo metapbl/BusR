@@ -57,7 +57,7 @@ const OBSERVED_COLS: [&str; 5] = [
     DATA_COLS[4],
 ];
 
-/// "출처 및 수집방법" 시트 이름 (원본 `_SRC_SHEET_NAME`).
+/// "출처 및 수집방법" 시트 이름 (DBR 원본 `_SRC_SHEET_NAME`).
 pub const SOURCE_SHEET: &str = "출처 및 수집방법";
 
 /// 판정 기준 시트 이름 (DBR D124)

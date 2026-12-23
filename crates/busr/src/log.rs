@@ -1,7 +1,7 @@
 //! 작업 스레드 알림 → 원본 로그 문구 (원본 【6-12】, REFERENCE R§6).
 //!
-//! 컬러 이모지는 단색 글자로 바꾼다 (F11, D060): 💤→`[정지]`, ⚠→`[경고]`, ❌→`[오류]`, 📅→`[날짜]`, 📁→`[파일]`,
-//! 📊→`[분석]`, ⏰→`[예약]`(D063). ★·▶·■·⚙은 단색이라 그대로.
+//! 컬러 이모지는 단색 글자로 바꾼다 (DBR F11, DBR D060): 💤→`[정지]`, ⚠→`[경고]`, ❌→`[오류]`, 📅→`[날짜]`, 📁→`[파일]`,
+//! 📊→`[분석]`, ⏰→`[예약]`(DBR D063). ★·▶·■·⚙은 단색이라 그대로.
 //! 화면이 직접 하는 일(기록 중지, 예약 등록·취소, 설정 바꾸기)의 줄은 그 화면 코드가 [`Log::push`]로 쓴다.
 
 use std::collections::{HashSet, VecDeque};
@@ -62,7 +62,7 @@ pub fn lines(update: &Update) -> Vec<String> {
             },
             format!("[파일] 실시간 기록파일 변경: {}", file_name(live)),
         ],
-        // 원본은 다음 파일로 넘어가지만 Rust판은 다음 저장 때 다시 시도한다 (D047)
+        // 원본은 다음 파일로 넘어가지만 Rust판은 다음 저장 때 다시 시도한다 (DBR D047)
         Update::CompleteFailed(e) => vec![format!(
             "[경고] 완료 전환 실패(파일 사용 중) → 다음 저장 때 다시 시도: {e}"
         )],
@@ -207,7 +207,7 @@ impl LogFile {
 #[derive(Debug, Default)]
 pub struct Log {
     lines: VecDeque<String>,
-    /// 응답 오류로 건너뛰는 중인 노선 (D059)
+    /// 응답 오류로 건너뛰는 중인 노선 (DBR D059)
     skipping: HashSet<String>,
     file: Option<LogFile>,
 }
@@ -270,7 +270,7 @@ impl Log {
     }
 
     /// 알림을 로그에 쓴다. 같은 노선의 `Skipped`가 이어지면 처음 한 번만, 그 노선 응답이 다시 오면
-    /// `{노선} 응답 정상` 한 줄 (D059).
+    /// `{노선} 응답 정상` 한 줄 (DBR D059).
     pub fn update(&mut self, time: NaiveTime, update: &Update) {
         if let Update::Judge(e) = update {
             if let Event::Skipped { route } = e
@@ -529,7 +529,7 @@ mod tests {
 
     #[test]
     fn log_has_no_color_emoji_or_key() {
-        // 한글·ASCII 밖의 글자는 단색 기호만 (컬러 이모지는 D060·D063 대체표로)
+        // 한글·ASCII 밖의 글자는 단색 기호만 (컬러 이모지는 DBR D060·D063 대체표로)
         let allowed = "★▶■⚙→—·";
         for update in all_updates() {
             for line in lines(&update) {

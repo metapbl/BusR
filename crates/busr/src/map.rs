@@ -1,4 +1,4 @@
-//! 노선 지도 (원본 【4】, F4). 선은 두 겹(D050), 버스는 일반·저상 아이콘 파일(D051).
+//! 노선 지도 (원본 【4】, F4). 선은 두 겹(DBR D050), 버스는 일반·저상 아이콘 파일(DBR D051).
 //! 좌표 계산은 원본 【4-6】【4-14】와 같고, 그리기는 egui painter로 한다.
 
 use std::collections::HashMap;
@@ -15,7 +15,7 @@ use eframe::egui::{
 use crate::images;
 use crate::theme;
 
-// 원본 【2-8】 크기 (화면 점)
+// 원본 【2-6】 크기 (화면 점)
 const STOPS_PER_ROW: usize = 15;
 const CELL_W: f32 = 42.0;
 const CELL_H: f32 = 70.0;
@@ -26,12 +26,12 @@ const CIRCLE_R_SPECIAL: f32 = 13.0;
 const TEXT_X_OFFSET: f32 = -1.0;
 const FONT_CAP: f32 = 150.0;
 const MIN_MAP_WIDTH: f32 = 600.0;
-/// 선 (D073, D080): 노선 색 띠 위쪽(세로 구간은 바깥쪽) 4px에 속도 색, 그 안쪽 2px 바탕색 틈.
-/// 원본 크기 값이고 원이 커지면 같이 굵어진다 (D084)
+/// 선 (DBR D073, DBR D080): 노선 색 띠 위쪽(세로 구간은 바깥쪽) 4px에 속도 색, 그 안쪽 2px 바탕색 틈.
+/// 원본 크기 값이고 원이 커지면 같이 굵어진다 (DBR D084)
 const SPEED_W: f32 = 4.0;
 const GAP_W: f32 = 2.0;
 
-/// 노선 종류 색 (원본 【2-6】). 모두 라이트·다크 바탕에서 3:1 이상인 차분한 색 (D080·D082)
+/// 노선 종류 색 (원본 【2-5】). 모두 라이트·다크 바탕에서 3:1 이상인 차분한 색 (DBR D080·D082)
 const EXPRESS: Color32 = Color32::from_rgb(0xC0, 0x53, 0x49); // 광역
 const TRUNK: Color32 = Color32::from_rgb(0x3A, 0x7A, 0xBB); // 간선
 const BRANCH: Color32 = Color32::from_rgb(0x40, 0x91, 0x50); // 지선·마을
@@ -41,7 +41,7 @@ const SUBURB: Color32 = Color32::from_rgb(0x27, 0x86, 0x7E); // 경기·인천
 const RETIRED: Color32 = Color32::from_rgb(0x79, 0x79, 0x79); // 폐지
 const OTHER: Color32 = Color32::from_rgb(0x69, 0x7B, 0x8E); // 공용·기타
 
-/// 구간 속도 색 [10 km/h 미만, 20 미만, 20 이상] (D050)
+/// 구간 속도 색 [10 km/h 미만, 20 미만, 20 이상] (DBR D050)
 const SPEED_LIGHT: [Color32; 3] = [
     Color32::from_rgb(0xD7, 0x26, 0x3D),
     Color32::from_rgb(0xC7, 0x77, 0x00),
@@ -56,36 +56,36 @@ const SPEED_DARK: [Color32; 3] = [
 const STATION_STROKE: f32 = 3.0;
 /// 행을 넘는 세로 선과 ↓ 사이 (원본은 선 위에 겹침)
 const ARROW_GAP: f32 = 4.0;
-/// 지도 맨 위 여백: 가장 높이 올라가는 이름도 이만큼 띄운다 (제목은 지도 밖 머리 줄, D076)
+/// 지도 맨 위 여백: 가장 높이 올라가는 이름도 이만큼 띄운다 (제목은 지도 밖 머리 줄, DBR D076)
 const TOP_GAP: f32 = 8.0;
-/// 정류소 이름 최대 글자 수 (넘으면 뒤에 "..", D073)
+/// 정류소 이름 최대 글자 수 (넘으면 뒤에 "..", DBR D073)
 const NAME_CHARS: usize = 9;
 /// 정류소 번호 글자 상한 (pt, 원 안에 들게)
 const NUMBER_MAX: f32 = 9.0;
-/// 정류소 이름 글자 상한 (pt, D071)
+/// 정류소 이름 글자 상한 (pt, DBR D071)
 const NAME_MAX: f32 = 12.0;
-/// 버스 아이콘 크기 (D051 약 32px, 원본 25px)
+/// 버스 아이콘 크기 (DBR D051 약 32px, 원본 25px)
 const ICON: f32 = 32.0;
-/// 도착 예정 표 한 칸 폭 (원본 100px, "1시간 17분 35초"가 들게, D073)
+/// 도착 예정 표 한 칸 폭 (원본 100px, "1시간 17분 35초"가 들게, DBR D073)
 const ARRIVAL_W: f32 = 116.0;
 /// 도착 예정 표 높이 (원본 65px)
 const TABLE_H: f32 = 65.0;
 /// 머리 줄 막대 높이
 const HEADER_H: f32 = 28.0;
-/// 지도가 눌려도 남는 높이: 정류소 한 줄(위 여백 + 한 줄 + 아래 60)과 여유 (D098)
+/// 지도가 눌려도 남는 높이: 정류소 한 줄(위 여백 + 한 줄 + 아래 60)과 여유 (DBR D098)
 const MAP_MIN_H: f32 = 200.0;
 
-/// 지도 몫(머리 줄·지도·도착 예정 표)의 최소 높이. 로그 패널이 이만큼 비켜 준다 (D098)
+/// 지도 몫(머리 줄·지도·도착 예정 표)의 최소 높이. 로그 패널이 이만큼 비켜 준다 (DBR D098)
 pub fn min_height(ui: &Ui) -> f32 {
     HEADER_H + ui.spacing().item_spacing.y + MAP_MIN_H + TABLE_H * crate::app::text_k(ui)
 }
-/// 정류소 이름은 흐린 글자와 본문 글자의 중간 (D073): 라이트는 더 검게, 다크는 더 희게
+/// 정류소 이름은 흐린 글자와 본문 글자의 중간 (DBR D073): 라이트는 더 검게, 다크는 더 희게
 const NAME_TONE: f32 = 0.5;
-/// 버스 번호 둘레 후광 (D073): 안쪽은 배경색, 바깥은 옅은 배경색
+/// 버스 번호 둘레 후광 (DBR D073): 안쪽은 배경색, 바깥은 옅은 배경색
 const OUTLINE: f32 = 1.5;
 const HALO: f32 = 3.0;
 const HALO_ALPHA: f32 = 0.5;
-/// 버스 번호와 아이콘 오른쪽 위 모서리 사이 (글자 줄 방향 거리, D073)
+/// 버스 번호와 아이콘 오른쪽 위 모서리 사이 (글자 줄 방향 거리, DBR D073)
 const NUMBER_GAP: f32 = 4.0;
 /// Qt 글자 상자의 안쪽 여백 (`QGraphicsTextItem` 문서 여백 4px). 원본 `setPos`는 이 상자 기준이다
 const TEXT_MARGIN: f32 = 4.0;
@@ -102,7 +102,7 @@ fn f(n: usize) -> f32 {
 
 pub use busr_core::judge::type_label;
 
-/// 노선 색 (원본 【2-6】 노선 종류 코드, 색은 D080·D082). 마을버스는 실제 차체처럼 지선 색 (D081)
+/// 노선 색 (원본 【2-5】 노선 종류 코드, 색은 DBR D080·D082). 마을버스는 실제 차체처럼 지선 색 (DBR D081)
 pub fn route_color(rtype: &str) -> Color32 {
     match rtype {
         "1" => AIRPORT,
@@ -116,7 +116,7 @@ pub fn route_color(rtype: &str) -> Color32 {
     }
 }
 
-/// 구간 속도 색 (원본 【4-13】 경계 10·20 km/h, 색은 D050: 라이트·다크에서 3:1 이상).
+/// 구간 속도 색 (원본 【4-13】 경계 10·20 km/h, 색은 DBR D050: 라이트·다크에서 3:1 이상).
 /// 속도가 없으면(음수) `None`
 pub fn speed_color(speed: Option<f64>, dark: bool) -> Option<Color32> {
     let speed = speed.filter(|s| *s >= 0.0)?;
@@ -141,7 +141,7 @@ pub struct Grid {
     pub top: f32,
 }
 
-/// 이름 글자가 커진 비율만큼 원·번호·버스 번호도 키운다 (D073, 상한 있음)
+/// 이름 글자가 커진 비율만큼 원·번호·버스 번호도 키운다 (DBR D073, 상한 있음)
 impl Grid {
     fn grow(&self) -> f32 {
         self.name / self.font
@@ -155,7 +155,7 @@ impl Grid {
         CIRCLE_R_SPECIAL * self.grow().min(1.4)
     }
 
-    /// 선 굵기는 원이 커진 비율만큼, 정수 픽셀로 (D084)
+    /// 선 굵기는 원이 커진 비율만큼, 정수 픽셀로 (DBR D084)
     fn scaled(&self, width: f32) -> f32 {
         (width * self.circle() / CIRCLE_R).round()
     }
@@ -186,7 +186,7 @@ impl Grid {
         self.name.min(NUMBER_MAX).max(self.font)
     }
 
-    /// 버스 번호 pt (원본 글자 +4, 이름이 커지면 이름 +2, D073)
+    /// 버스 번호 pt (원본 글자 +4, 이름이 커지면 이름 +2, DBR D073)
     fn bus(&self) -> f32 {
         (self.font + 4.0).max(self.name + 2.0)
     }
@@ -231,9 +231,9 @@ pub fn grid(n: usize, view_w: f32, view_h: f32) -> Grid {
     }
 }
 
-/// 남는 세로 공간까지 행 간격을 넓히고(원본은 칸 폭 이하), 정류소 이름 글자를 칸에 맞춰 키운다 (D071).
+/// 남는 세로 공간까지 행 간격을 넓히고(원본은 칸 폭 이하), 정류소 이름 글자를 칸에 맞춰 키운다 (DBR D071).
 /// 45° 이름은 옆 이름과 `cell_w/√2` 떨어지고, 이름 높이는 `글자 수·글자/√2`라 두 쪽 모두 넘지 않게 한다.
-/// 이름을 키우면 첫 행 이름이 지도 위 끝에 닿지 않게 위 여백도 그만큼 둔다 (D073).
+/// 이름을 키우면 첫 행 이름이 지도 위 끝에 닿지 않게 위 여백도 그만큼 둔다 (DBR D073).
 pub fn fill(g: Grid, n: usize, view_h: f32) -> Grid {
     let rows = n.div_ceil(g.per_row).max(1);
     let chars = f(NAME_CHARS + 1);
@@ -300,7 +300,7 @@ impl Line {
     }
 }
 
-/// 정류소 사이 선 (D073, D080): 노선 색 바탕 띠를 모두 그린 뒤, 속도가 있는 구간은 위쪽(세로 구간은
+/// 정류소 사이 선 (DBR D073, DBR D080): 노선 색 바탕 띠를 모두 그린 뒤, 속도가 있는 구간은 위쪽(세로 구간은
 /// 바깥쪽)을 속도 색으로 덧칠하고 그 안쪽을 `gap`(지도 바탕색)으로 띄운다.
 /// 구간 i의 속도는 순번 i+2 (원본 `_speed_color(i + 2)`)
 pub fn lines(
@@ -426,7 +426,7 @@ pub fn place(stations: &[Stop], at: &[Pos2], g: &Grid, buses: &[Item]) -> Vec<Pl
     placed
 }
 
-/// 정류소 이름: 9자까지, 넘으면 9자 뒤에 ".." (원본 【3-3】 `truncate_name`은 8자·7자, D073)
+/// 정류소 이름: 9자까지, 넘으면 9자 뒤에 ".." (원본 【3-3】 `truncate_name`은 8자·7자, DBR D073)
 fn short_name(name: &str) -> String {
     if name.chars().count() <= NAME_CHARS {
         name.to_owned()
@@ -534,12 +534,12 @@ pub fn arrivals(placed: &[Placed], buses: &[Item], table_w: f32) -> Vec<usize> {
     }
 }
 
-/// 화면 배율에 맞는 아이콘 (D051): 1배면 32px, 그보다 크면 64px (32px를 키우면 번진다, D073)
+/// 화면 배율에 맞는 아이콘 (DBR D051): 1배면 32px, 그보다 크면 64px (32px를 키우면 번진다, DBR D073)
 pub fn icon_index(pixels_per_point: f32) -> usize {
     usize::from(pixels_per_point > 1.0)
 }
 
-/// 버스 번호 글자 상자 기준점 (D077, 원본 `(x-2, y-18)`): 정류소 이름(원 바깥 45° 자리)처럼 글자 상자
+/// 버스 번호 글자 상자 기준점 (DBR D077, 원본 `(x-2, y-18)`): 정류소 이름(원 바깥 45° 자리)처럼 글자 상자
 /// 왼쪽 아래를 아이콘 오른쪽 위 모서리에서 45° 바깥 `NUMBER_GAP` 자리에 두고, 글자 상자 아래 변이
 /// 그 모서리에 닿을 때까지(`NUMBER_GAP`·√2) 세로로만 내린다. `h`는 글자 줄 높이
 fn number_at(p: Pos2, shift: f32, h: f32) -> Pos2 {
@@ -630,8 +630,8 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
-/// 정류소 이름을 `slanted`에 넘길 자리. 키운 이름은 글자 상자 왼쪽 아래를 원 바깥 45° 자리에 둔다 (D071).
-/// 위에서 세로선이 내려오는 정류소는 상자 왼쪽 끝이 선 밖에 오게 오른쪽으로 민다 (D079)
+/// 정류소 이름을 `slanted`에 넘길 자리. 키운 이름은 글자 상자 왼쪽 아래를 원 바깥 45° 자리에 둔다 (DBR D071).
+/// 위에서 세로선이 내려오는 정류소는 상자 왼쪽 끝이 선 밖에 오게 오른쪽으로 민다 (DBR D079)
 /// `line_above`: 위에서 세로선이 내려오면 노선 띠 굵기의 반
 fn name_origin(p: Pos2, r: f32, h: f32, enlarged: bool, line_above: Option<f32>) -> Pos2 {
     // `slanted`가 여백을 -45°로 돌려 더하면 가로로 여백·√2 오른쪽이다
@@ -650,7 +650,7 @@ fn name_origin(p: Pos2, r: f32, h: f32, enlarged: bool, line_above: Option<f32>)
 }
 
 /// 출발·회차·종점 이름 pt: 이름 +1pt에서 1pt씩 줄여 `room`(가장 긴 보통 이름이 올라가는 높이) 안에 드는
-/// 가장 큰 크기, 안 되면 원본 글자 크기. `rise(pt)`는 그 크기일 때 원 중심에서 이름 위 끝까지 높이 (D079)
+/// 가장 큰 크기, 안 되면 원본 글자 크기. `rise(pt)`는 그 크기일 때 원 중심에서 이름 위 끝까지 높이 (DBR D079)
 fn special_name_pt(g: &Grid, room: f32, rise: impl Fn(f32) -> f32) -> f32 {
     let mut size = g.name + 1.0;
     while size - 1.0 >= g.font && rise(size) > room {
@@ -660,7 +660,7 @@ fn special_name_pt(g: &Grid, room: f32, rise: impl Fn(f32) -> f32) -> f32 {
 }
 
 /// Qt 글자 상자 왼쪽 위 `origin`에 -45° 돌린 글자 (원본 `setRotation(-45)` + `setPos`).
-/// `outline`: 글자 둘레에 두를 색 (버스 번호, D073)
+/// `outline`: 글자 둘레에 두를 색 (버스 번호, DBR D073)
 fn slanted(
     ui: &Ui,
     origin: Pos2,
@@ -716,7 +716,7 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
             layout.top + f(row + 1) * layout.cell_h,
         );
         // 선(속도 색이 칠해지는 바깥쪽) 밖에 그린다: 선 위에 그리면 같은 색이라 묻힌다.
-        // 화살표 중심을 선 중심에서 양쪽 같은 거리에 둔다 (D073)
+        // 화살표 중심을 선 중심에서 양쪽 같은 거리에 둔다 (DBR D073)
         let arrow = painter.layout_no_wrap("↓".to_owned(), bold(pt(11.0)), ink);
         let off = layout.route_w() / 2.0 + layout.arrow_gap() + arrow.size().x / 2.0;
         let x = if row.is_multiple_of(2) {
@@ -739,7 +739,7 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
             None
         };
         let (label, label_color, font, r) = if let Some(word) = special {
-            // 원본: 흰 원에 노선 색 굵은 글자 (D050 노선 색, 글자는 흰 원에서 4.5:1)
+            // 원본: 흰 원에 노선 색 굵은 글자 (DBR D050 노선 색, 글자는 흰 원에서 4.5:1)
             let r = layout.circle_special();
             painter.circle(p, r, Color32::WHITE, Stroke::new(layout.scaled(2.0), color));
             let label_ink = route_ink(color, Color32::WHITE);
@@ -750,9 +750,9 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
                 r,
             )
         } else {
-            // 회차 전후 같은 노선 색 (D073)
+            // 회차 전후 같은 노선 색 (DBR D073)
             let r = layout.circle();
-            // 테두리만 안쪽으로 굵게: 바깥 지름은 2px 때와 같다 (D073)
+            // 테두리만 안쪽으로 굵게: 바깥 지름은 2px 때와 같다 (DBR D073)
             let stroke = layout.station_stroke();
             let inner = r - (stroke - 2.0) / 2.0;
             painter.circle(
@@ -800,7 +800,7 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
     }
 }
 
-/// 버스 아이콘·번호·[막차]와 말풍선 (원본 【4-14】 ⑥, 【4-3】; 클릭 고정은 F11)
+/// 버스 아이콘·번호·[막차]와 말풍선 (원본 【4-14】 ⑥, 【4-3】; 클릭 고정은 DBR F11)
 fn paint_buses(
     ui: &Ui,
     map: &RouteMap,
@@ -815,7 +815,7 @@ fn paint_buses(
     let origin = response.rect.min.to_vec2();
     let icon = icon_index(ui.ctx().pixels_per_point());
     let route = &map.route;
-    // 버스 번호는 가장 진한 글자를 굵게, 배경색 외곽선을 둘러 흐린 정류소 이름과 가른다 (D073)
+    // 버스 번호는 가장 진한 글자를 굵게, 배경색 외곽선을 둘러 흐린 정류소 이름과 가른다 (DBR D073)
     let (number_color, edge) = (ui.visuals().strong_text_color(), ui.visuals().panel_fill);
     let mut hovered = None;
     let hover_at = response.hover_pos();
@@ -900,7 +900,7 @@ pub fn show(ui: &mut Ui, map: &RouteMap, icons: &Icons, pinned: &mut Option<Stri
     let stations = &route.stations;
     let n = stations.len();
     let view = ui.available_size();
-    // 도착 예정 표는 OS 텍스트 크기만큼 커진다 (D090)
+    // 도착 예정 표는 OS 텍스트 크기만큼 커진다 (DBR D090)
     let map_h = (view.y - TABLE_H * crate::app::text_k(ui)).max(CELL_H);
     let layout = fill(grid(n, view.x, map_h), n, map_h);
     let rows = n.div_ceil(layout.per_row).max(1);
@@ -937,7 +937,7 @@ pub fn show(ui: &mut Ui, map: &RouteMap, icons: &Icons, pinned: &mut Option<Stri
     arrival_table(ui, map, &placed);
 }
 
-/// 지도 머리 줄 (D076·D085): 노선 색 막대, 큰 노선 이름과 종류 배지, 같은 줄에 굵은 숫자 정보
+/// 지도 머리 줄 (DBR D076·D085): 노선 색 막대, 큰 노선 이름과 종류 배지, 같은 줄에 굵은 숫자 정보
 pub fn header(ui: &mut Ui, map: &RouteMap) {
     let route = &map.route;
     let color = route_color(&route.rtype);
@@ -945,7 +945,7 @@ pub fn header(ui: &mut Ui, map: &RouteMap) {
     let weak = ui.visuals().weak_text_color();
     let (bar, _) = ui.allocate_exact_size(vec2(5.0, HEADER_H), Sense::hover());
     ui.painter().rect_filled(bar, 2.5, color);
-    // 한 줄: 이름 · 종류 배지 · 정류소·길이·운행 대수 (D085)
+    // 한 줄: 이름 · 종류 배지 · 정류소·길이·운행 대수 (DBR D085)
     ui.label(RichText::new(&route.name).font(bold(pt(16.5))).color(text));
     badge(ui, type_label(&route.rtype), color);
     ui.add_space(8.0);
@@ -1008,16 +1008,16 @@ fn badge(ui: &mut Ui, word: &str, color: Color32) {
         .galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
 }
 
-/// 종점 도착 예정 표 (원본 【4-15】, 글자는 9pt 이상 F11)
+/// 종점 도착 예정 표 (원본 【4-15】, 글자는 9pt 이상, DBR F11)
 fn arrival_table(ui: &mut Ui, map: &RouteMap, placed: &[Placed]) {
-    // 열 수는 100% 기준 폭으로 세고, 그리는 폭은 텍스트 크기만큼 키운다 (D090)
+    // 열 수는 100% 기준 폭으로 세고, 그리는 폭은 텍스트 크기만큼 키운다 (DBR D090)
     let k = crate::app::text_k(ui);
     let cols = arrivals(placed, &map.buses, ui.available_width() / k);
     ui.allocate_ui(vec2(ui.available_width(), TABLE_H * k), |ui| {
         if cols.is_empty() {
             return;
         }
-        // 머리글 줄(버스 번호)과 남은 시간 줄, 열 사이 선 (D073)
+        // 머리글 줄(버스 번호)과 남은 시간 줄, 열 사이 선 (DBR D073)
         ui.spacing_mut().item_spacing.y = 0.0;
         let widths: Vec<f32> = std::iter::once(160.0 * k)
             .chain(cols.iter().map(|_| ARRIVAL_W * k))
@@ -1157,7 +1157,7 @@ mod tests {
             ]
         };
         assert_eq!(widths(&base), [10.0, 4.0, 2.0, 3.0, 4.0]);
-        // 창이 커지면 원이 커진 비율만큼 굵어진다 (D084)
+        // 창이 커지면 원이 커진 비율만큼 굵어진다 (DBR D084)
         for (n, w, h) in [
             (40, 1000.0, 600.0),
             (88, 1000.0, 900.0),
@@ -1287,7 +1287,7 @@ mod tests {
 
     #[test]
     fn map_route_colors_show_on_both_themes() {
-        // 모든 노선 종류 선은 라이트·다크 지도 바탕 모두에서 3:1 이상 (D080·D082), 마을은 지선 색 (D081)
+        // 모든 노선 종류 선은 라이트·다크 지도 바탕 모두에서 3:1 이상 (DBR D080·D082), 마을은 지선 색 (DBR D081)
         use crate::theme::{self, System};
         for system in [&System::LIGHT, &System::DARK] {
             let bg = theme::derive(system, false).surface;
@@ -1338,7 +1338,7 @@ mod tests {
             for (r, h) in [(8.0, 10.0), (12.0, 18.0)] {
                 let at = name_origin(p, r, h, enlarged, Some(5.0));
                 assert!(at.x + TEXT_MARGIN * SQRT_2 >= p.x + 5.0, "{at:?}");
-                // 세로선이 없으면 자리 그대로 (D071)
+                // 세로선이 없으면 자리 그대로 (DBR D071)
                 let plain = name_origin(p, r, h, enlarged, None);
                 assert!(near(plain.y, at.y) && plain.x <= at.x);
             }

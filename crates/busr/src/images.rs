@@ -1,4 +1,4 @@
-//! 실행 파일에 넣는 이미지 (D051, D052). 아이콘은 `assets/make_icons.py`로 만든다.
+//! 실행 파일에 넣는 이미지 (DBR D051, DBR D052). 아이콘은 `assets/make_icons.py`로 만든다.
 
 /// 창 아이콘 (원본 `ICON_B64`와 같은 그림, 512px)
 pub const WINDOW_ICON: &[u8] = include_bytes!("../../../assets/bus.png");
