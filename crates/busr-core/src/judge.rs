@@ -309,6 +309,17 @@ impl Judge {
             })
     }
 
+    /// 모든 노선의 위치 조회가 멈췄으면 가장 먼저 다시 조회할 시각 (DBR D129).
+    #[must_use]
+    pub fn resume_at(&self) -> Option<NaiveDateTime> {
+        let until: Option<Vec<_>> = self
+            .routes
+            .iter()
+            .map(|r| self.suspend_until.get(&r.id).copied())
+            .collect();
+        until?.into_iter().min()
+    }
+
     /// 갱신 한 번 (원본 【6-38】). `now`: 이 갱신의 시각.
     pub fn step(&mut self, api: &mut Client, now: NaiveDateTime) -> Vec<Event> {
         if now.date() != self.last_date {
@@ -798,5 +809,25 @@ mod tests {
         assert_eq!(parse_hm("4:25"), NaiveTime::from_hms_opt(4, 25, 0));
         assert_eq!(parse_hm("24:00"), None);
         assert_eq!(parse_hm("0425"), None);
+    }
+
+    #[test]
+    fn resumes_only_when_every_route_rests() {
+        let at = |h, m| {
+            let day = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+            day.and_hms_opt(h, m, 0).unwrap()
+        };
+        let mut judge = Judge::new(at(2, 0));
+        assert_eq!(judge.resume_at(), None, "노선 없음");
+        for id in ["A", "B"] {
+            judge.routes.push(Route {
+                id: id.into(),
+                ..Route::default()
+            });
+        }
+        judge.suspend_until.insert("A".into(), at(4, 25));
+        assert_eq!(judge.resume_at(), None, "B는 조회 중");
+        judge.suspend_until.insert("B".into(), at(3, 55));
+        assert_eq!(judge.resume_at(), Some(at(3, 55)));
     }
 }

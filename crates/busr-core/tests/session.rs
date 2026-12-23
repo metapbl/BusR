@@ -353,13 +353,14 @@ fn refresh_tells_when_it_ran_and_when_next() {
     rig.take();
     rig.session.poll();
     let updates = rig.take();
-    let Some(Update::Refreshed { at, next }) = updates
+    let Some(Update::Refreshed { at, next, resume }) = updates
         .iter()
         .find(|u| matches!(u, Update::Refreshed { .. }))
     else {
         panic!("{updates:?}");
     };
     assert_eq!(*next - *at, TimeDelta::seconds(25));
+    assert_eq!(*resume, None, "운행 중");
 }
 
 #[test]
