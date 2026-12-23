@@ -35,7 +35,7 @@ pub fn type_label(rtype: &str) -> &'static str {
 pub enum Event {
     /// 운행 기록 한 행. `status`: 로그·기록 표에 쓰는 "[정류소(번호) 출발]" 같은 설명
     Record { record: Record, status: String },
-    /// 도착을 놓친 바퀴 (DBR D093): 마지막으로 본 시각·정류소(순번). `kind`는 "도착 누락"
+    /// 도착을 놓친 바퀴 (DBR D093): 마지막으로 본 시각·정류소(순번). `kind`는 "종점도착 누락"
     Observed(Record),
     /// 운행이 끝나 첫차 `first` 5분 전까지 위치 조회를 멈춘다
     Suspended { route: String, first: String },
@@ -288,22 +288,26 @@ impl Judge {
         route
     }
 
-    /// 기록 중지·프로그램 종료: 열린 바퀴는 도착 누락으로 남기고 바퀴 상태를 비운다.
-    /// 그 위치는 도착이 아니라 끈 때의 위치이므로 정류소 칸에 [`STOPPED_MARK`]를 붙인다 (DBR D095).
+    /// 기록 중지·프로그램 종료: 도착할 시간이 지난 바퀴만 도착 누락으로 남기고 바퀴 상태를 비운다 (DBR D119).
     /// 다시 시작하면 노선 위치를 처음 받는 것과 같다 (DBR D093, DBR D094).
-    pub fn finish(&mut self) -> Vec<Event> {
-        let mut closed = Vec::new();
-        close_trips(&mut self.trips, &mut closed, |_, _| true);
+    pub fn finish(&mut self, now: NaiveDateTime) -> Vec<Event> {
+        close_trips(&mut self.trips, &mut self.events, |_, t| t.overdue(now));
         self.trips.clear();
         self.watched.clear();
-        for e in &mut closed {
-            if let Event::Observed(r) = e {
-                r.stop.push_str(STOPPED_MARK);
-            }
-        }
-        let mut events = std::mem::take(&mut self.events);
-        events.append(&mut closed);
-        events
+        std::mem::take(&mut self.events)
+    }
+
+    /// 오늘 영업일의 운행이 모두 끝났는지: 모든 노선이 다음 영업일까지 위치 조회를 멈췄다 (DBR D109).
+    /// 도착을 기다리는 바퀴가 있거나 첫차를 모르는 노선은 그렇게 멈추지 않는다.
+    #[must_use]
+    pub fn day_over(&self, now: NaiveDateTime) -> bool {
+        let today = business_day_of(now);
+        !self.routes.is_empty()
+            && self.routes.iter().all(|r| {
+                self.suspend_until
+                    .get(&r.id)
+                    .is_some_and(|t| business_day_of(*t) > today)
+            })
     }
 
     /// 갱신 한 번 (원본 【6-38】). `now`: 이 갱신의 시각.
@@ -352,11 +356,11 @@ impl Judge {
             Reply::Items(items) => items,
         };
         let first_look = self.watched.insert(rid.to_owned());
-        if buses.is_empty() {
+        let empty = buses.is_empty();
+        if empty {
             self.events.push(Event::MapCleared {
                 route: route.name.clone(),
             });
-            self.suspend_if_closed(api, route, now);
         } else {
             self.departures(route, &buses, now, first_look);
             // 구간 속도: 지도용 (원본도 판정에는 쓰지 않는다)
@@ -381,7 +385,7 @@ impl Judge {
             Reply::NoData => {
                 // 원본 fetch_api는 POS2 결과 없음이면 첫차를 묻는다 (값은 쓰지 않음)
                 self.fetch(api, Endpoint::Rinf, &[("busRouteId", rid)]);
-                return;
+                Vec::new()
             }
             Reply::Failed { .. } => {
                 self.events.push(Event::Skipped {
@@ -411,6 +415,10 @@ impl Judge {
             let place = format!("{} ({})", route.last.name, route.last.ars);
             self.record(true, bus, route, place, status, now);
             self.last_logs.insert(key, now);
+        }
+        // 막차는 종점에 들어가며 POS1에서 빠지므로 운행 종료는 같은 갱신의 도착 판정 뒤에 본다 (DBR D099)
+        if empty {
+            self.suspend_if_closed(api, route, now);
         }
     }
 
@@ -444,11 +452,11 @@ impl Judge {
             let place = if at == 0 {
                 format!("{} ({ars})", stop.name)
             } else {
-                format!("{} ({ars}) · {}번째", stop.name, at + 1)
+                format!("{} ({ars}) · {}번째 정류소", stop.name, at + 1)
             };
             let last = Record {
                 time: format_datetm(bus.get("dataTm").map(String::as_str), now),
-                kind: "도착 누락".to_owned(),
+                kind: "종점도착 누락".to_owned(),
                 stop: place.clone(),
                 route: route.name.clone(),
                 car: car.to_owned(),
@@ -480,12 +488,21 @@ impl Judge {
     }
 
     /// 버스가 없을 때: 운행 시간(첫차 5분 전 ~ 막차 30분 뒤) 밖이면 첫차 5분 전까지 위치 조회를 멈춘다.
+    /// 열린 바퀴가 있으면 마지막으로 본 뒤 남은 예상 시간+30분까지 종점 도착을 기다리고, 지나면 도착 누락 (DBR D093, DBR D099).
     fn suspend_if_closed(&mut self, api: &mut Client, route: &Route, now: NaiveDateTime) {
         if in_service(route, now) {
             return;
         }
-        // 노선 운행이 끝났다: 열린 바퀴는 도착 누락 (DBR D093)
-        close_trips(&mut self.trips, &mut self.events, |k, _| k.0 == route.id);
+        close_trips(&mut self.trips, &mut self.events, |k, t| {
+            k.0 == route.id && t.overdue(now)
+        });
+        if self
+            .trips
+            .iter()
+            .any(|(k, t)| k.0 == route.id && !t.arrived)
+        {
+            return;
+        }
         let first = match &route.first_bus {
             Some(f) if !f.is_empty() => Some(f.clone()),
             _ => self.first_bus_time(api, &route.id),
@@ -601,16 +618,20 @@ fn close_trips(
     events.extend(closed.into_iter().map(Event::Observed));
 }
 
-/// 기록 중지·종료로 남긴 도착 누락의 정류소 칸 끝 표시 (DBR D095)
-pub const STOPPED_MARK: &str = " · 기록 중지";
 /// 노선 위치를 처음 받을 때 출발로 남기는 정류소 수 (1번째만)
 const FIRST_LOOK_STOPS: usize = 1;
 /// 정류소가 이만큼 뒤로 가면 종점을 지난 새 바퀴 (1~2개는 GPS 튐)
 const BACK: usize = 3;
-/// 한 바퀴 시간을 아직 모를 때(켠 직후): 남은 예상 시간보다 이만큼 더 안 보였다가 나타나면 새 바퀴
+/// 남은 예상 시간에 더 주는 여유: 이만큼 지나도 도착이 없으면 도착 누락(DBR D099, DBR D119),
+/// 한 바퀴 시간을 아직 모를 때(켠 직후) 이만큼 더 안 보였다가 나타나면 새 바퀴
 const LATE: TimeDelta = TimeDelta::minutes(30);
 
 impl Trip {
+    /// 종점에 도착할 시간(마지막으로 본 뒤 남은 예상 시간+[`LATE`])이 지났는가 (DBR D099, DBR D119)
+    fn overdue(&self, now: NaiveDateTime) -> bool {
+        now >= self.seen + TimeDelta::seconds(self.eta.max(0)) + LATE
+    }
+
     /// `at`에서 다시 본 버스가 새 바퀴인가 (DBR D094). `full`: 노선 한 바퀴 예상 초.
     /// ② 순번이 `BACK`개 이상 뒤로 갔고 남은 예상 시간의 절반 이상 안 보였다 (종점에 다녀올 시간; 짧으면 GPS 튐·우회).
     /// ③ 한 바퀴 시간보다 오래 안 보였다: 다음 바퀴로 순번이 큰 정류소에 나타나려면 종점을 거쳐 한 바퀴 이상 걸린다.

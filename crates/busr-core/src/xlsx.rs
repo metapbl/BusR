@@ -46,8 +46,15 @@ impl Record {
     }
 }
 
-/// 도착 누락 관찰 시트 이름 (DBR D093). 머리글은 데이터 시트와 같고 구분 칸이 "도착 누락".
+/// 도착 누락 관찰 시트 이름 (DBR D093). 열은 데이터 시트와 같고 구분 칸이 "종점도착 누락", 정류소 머리글만 다르다 (DBR D107).
 pub const OBSERVED_SHEET: &str = "누락 관찰";
+const OBSERVED_COLS: [&str; 5] = [
+    DATA_COLS[0],
+    DATA_COLS[1],
+    "마지막으로 탐지된 정류소이름(번호)",
+    DATA_COLS[3],
+    DATA_COLS[4],
+];
 
 /// "출처 및 수집방법" 시트 이름 (원본 `_SRC_SHEET_NAME`).
 pub const SOURCE_SHEET: &str = "출처 및 수집방법";
@@ -440,7 +447,12 @@ pub fn write_live(
     for (name, rows) in all.chain(observed) {
         let ws = wb.add_worksheet();
         ws.set_name(name)?;
-        for (c, h) in (0u16..).zip(DATA_COLS) {
+        let cols = if name == OBSERVED_SHEET {
+            OBSERVED_COLS
+        } else {
+            DATA_COLS
+        };
+        for (c, h) in (0u16..).zip(cols) {
             if rows.is_empty() {
                 ws.write_string(0, c, h)?;
             } else {
@@ -455,7 +467,7 @@ pub fn write_live(
         if rows.is_empty() {
             continue;
         }
-        for (c, h) in (0u16..).zip(DATA_COLS) {
+        for (c, h) in (0u16..).zip(cols) {
             let i = usize::from(c);
             let longest = rows
                 .iter()

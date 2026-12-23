@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -334,11 +335,8 @@ fn stop_saves_records_that_failed_to_save() {
     );
     std::fs::remove_dir(&live).expect("막기");
     rig.session.command(Command::Stop);
-    // 열린 바퀴(서울1)는 중지 때 도착 누락으로 남는다 (DBR D093)
-    assert!(matches!(
-        rig.take()[..],
-        [Update::Stopped, Update::Judge(Event::Observed(_))]
-    ));
+    // 운행 중인 서울1은 도착 누락이 아니다 (DBR D119)
+    assert!(matches!(rig.take()[..], [Update::Stopped]));
     assert_eq!(rows(&live), 1, "저장 못 한 기록을 중지 때 저장");
 }
 
@@ -560,4 +558,142 @@ fn check_keys_skips_empty_back_key() {
     );
     assert_eq!(server.count("getBusRouteList"), 3);
     assert_eq!(rig.session.client().stats_today[Endpoint::Srch as usize], 3);
+}
+
+/// 이번까지 만든 `_완료` 경로들
+fn completed(updates: Vec<Update>) -> Vec<PathBuf> {
+    updates
+        .into_iter()
+        .filter_map(|u| {
+            if let Update::Completed { done, .. } = u {
+                Some(done)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn day_completes_when_every_route_has_closed() {
+    let server = Server::start();
+    one_route(&server, true);
+    let mut rig = Rig::new(&server, "day_over");
+    rig.set(at(23, 0));
+    rig.start();
+    rig.session.poll(); // 서울1 운행시작
+    // 막차가 종점에 들어가며 POS1에서 빠진다: 아직 운행 시간(막차 23:00 + 30분) 안
+    server.answer("getBusPosByRtid", no_data());
+    server.answer(
+        "getBusPosByRouteSt",
+        ok(&[vec![
+            ("plainNo", "서울1"),
+            ("lastStnId", "ST3"),
+            ("dataTm", ""),
+        ]]),
+    );
+    rig.set(at(23, 29));
+    rig.session.poll();
+    assert_eq!(completed(rig.take()), [] as [PathBuf; 0]);
+    // 운행이 끝나면 다음 날 첫차를 기다리지 않고 만든다 (DBR D109)
+    rig.set(at(23, 31));
+    rig.session.poll();
+    let done = completed(rig.take());
+    assert_eq!(done.len(), 1);
+    assert!(done[0].ends_with("운행기록_간선_가_20261209_완료.xlsx"));
+    assert_eq!(rows(&done[0]), 2);
+    rig.advance(TimeDelta::minutes(5));
+    rig.session.poll();
+    assert_eq!(completed(rig.take()), [] as [PathBuf; 0], "한 번만");
+    // 그 뒤 같은 영업일에 기록이 또 생겨도 버리지 않고 `_완료_1`에 남긴다
+    server.answer("getBusPosByRouteSt", no_data());
+    one_route(&server, true);
+    let next = at(23, 0) + TimeDelta::minutes(70);
+    rig.set(next);
+    rig.session.poll();
+    server.answer("getBusPosByRtid", no_data());
+    rig.set(next + TimeDelta::minutes(170)); // 다음 날 03:00
+    rig.session.poll();
+    let late = completed(rig.take());
+    assert_eq!(late.len(), 1);
+    assert!(late[0].ends_with("운행기록_간선_가_20261209_완료_1.xlsx"));
+    assert_eq!(rows(&late[0]), 1);
+    assert_eq!(rows(&done[0]), 2, "먼저 만든 파일은 그대로");
+}
+
+#[test]
+fn day_completes_at_three_when_closing_is_unknown() {
+    let server = Server::start();
+    one_route(&server, true);
+    let mut rig = Rig::new(&server, "day_three");
+    rig.set(at(23, 0));
+    rig.start();
+    rig.session.poll();
+    server.answer("getBusPosByRtid", no_data());
+    server.answer(
+        "getBusPosByRouteSt",
+        ok(&[vec![
+            ("plainNo", "서울1"),
+            ("lastStnId", "ST3"),
+            ("dataTm", ""),
+        ]]),
+    );
+    rig.set(at(23, 10));
+    rig.session.poll(); // 도착
+    // 위치 조회가 계속 실패하면 끝났는지 알 수 없다
+    server.answer("getBusPosByRtid", FAIL.into());
+    rig.set(at(23, 59) + TimeDelta::minutes(180));
+    rig.session.poll();
+    assert_eq!(completed(rig.take()), [] as [PathBuf; 0]);
+    // 새 기록이 없어도 03:00에 만든다 (DBR D109)
+    rig.set(at(23, 0) + TimeDelta::hours(4));
+    rig.session.poll();
+    let done = completed(rig.take());
+    assert_eq!(done.len(), 1);
+    assert_eq!(rows(&done[0]), 2);
+}
+
+#[test]
+fn failed_completion_is_retried_after_ten_minutes() {
+    let server = Server::start();
+    one_route(&server, true);
+    let mut rig = Rig::new(&server, "day_retry");
+    let live = rig.start();
+    rig.session.poll(); // 서울1 운행시작
+    server.answer("getBusPosByRtid", no_data());
+    server.answer(
+        "getBusPosByRouteSt",
+        ok(&[vec![
+            ("plainNo", "서울1"),
+            ("lastStnId", "ST3"),
+            ("dataTm", ""),
+        ]]),
+    );
+    rig.advance(TimeDelta::minutes(5));
+    rig.session.poll(); // 도착: 03:00에 새로 남을 기록이 없다
+    server.answer("getBusPosByRtid", FAIL.into());
+    // 엑셀이 열고 있는 실시간 파일: 03:00 완료 전환 실패
+    let guard = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&live)
+        .expect("잠금");
+    let three = at(23, 0) + TimeDelta::hours(4);
+    let failed = |rig: &mut Rig, t| {
+        rig.set(t);
+        rig.session.poll();
+        let updates = rig.take();
+        updates
+            .iter()
+            .filter(|u| matches!(u, Update::CompleteFailed(_)))
+            .count()
+    };
+    assert_eq!(failed(&mut rig, three), 1);
+    // 새 기록이 없는 동안 갱신마다 다시 하지 않는다 (DBR D109)
+    assert_eq!(failed(&mut rig, three + TimeDelta::minutes(9)), 0);
+    assert_eq!(failed(&mut rig, three + TimeDelta::minutes(10)), 1);
+    drop(guard);
+    rig.set(three + TimeDelta::minutes(20));
+    rig.session.poll();
+    assert_eq!(completed(rig.take()).len(), 1);
 }

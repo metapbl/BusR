@@ -5,7 +5,7 @@
 //! 실시간·완료 파일 이름은 빈 파일로 먼저 차지한다([`claim`]): 같은 폴더에서 여러 창이 같은 노선을 같은 초에 기록해도
 //! 서로의 파일을 덮어쓰지 않는다 (D005).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -65,11 +65,11 @@ pub struct Recorder {
     records: Vec<Record>,
     /// 도착 누락 관찰 (DBR D093), 기록과 같은 영업일 규칙
     observed: Vec<Record>,
-    /// 완료 파일로 넘긴 영업일
-    completed: HashSet<NaiveDate>,
     saved: usize,
     /// 출처 시트 (옵션을 끄면 `None`, 다음 저장부터 반영)
     pub source: Option<Source>,
+    /// 오늘 영업일의 운행이 모두 끝났다: 오늘 기록도 `_완료`로 넘긴다 (DBR D109)
+    pub day_over: bool,
 }
 
 impl Recorder {
@@ -85,9 +85,9 @@ impl Recorder {
             claimed: false,
             records: Vec::new(),
             observed: Vec::new(),
-            completed: HashSet::new(),
             saved: 0,
             source,
+            day_over: false,
         }
     }
 
@@ -119,21 +119,31 @@ impl Recorder {
         self.saved != self.count()
     }
 
-    /// 지난 영업일 기록이 있으면 `_완료` 한 파일을 만들고 새 실시간 파일로 넘어간다 (원본 【6-42】, DBR D092).
+    /// `_완료`로 넘길 영업일: 지난 영업일, 운행이 모두 끝났으면 오늘도 (DBR D109)
+    fn past_days(&self, now: NaiveDateTime) -> BTreeSet<NaiveDate> {
+        let today = business_day_of(now);
+        self.records
+            .iter()
+            .chain(&self.observed)
+            .filter_map(|r| business_day(&r.time))
+            .filter(|d| *d != today || self.day_over)
+            .collect()
+    }
+
+    /// `_완료`로 넘길 기록이 있다.
+    #[must_use]
+    pub fn completable(&self, now: NaiveDateTime) -> bool {
+        !self.past_days(now).is_empty()
+    }
+
+    /// 지난 영업일([`day_over`](Self::day_over)면 오늘도) 기록이 있으면 `_완료` 한 파일을 만들고 새 실시간 파일로 넘어간다 (원본 【6-42】, DBR D092).
     /// `_완료`: 출처, `YYYY-MM-DD 전체데이터(시간순)`, 누락 관찰, 노선 분석 탭. 분석이 실패하면 원자료 탭만.
     /// 다 쓴 뒤 실시간 파일을 지운다. 이어서 [`save`](Self::save)를 불러 새 실시간 파일을 만든다.
     ///
     /// # Errors
     /// 실시간 파일이 열려 있어 옮기지 못함, 쓰기·이름 바꾸기 실패. 아무것도 바꾸지 않으므로 다음 저장 때 다시 시도한다 (DBR D047).
     pub fn rollover(&mut self, now: NaiveDateTime) -> io::Result<Option<Done>> {
-        let today = business_day_of(now);
-        let new: BTreeSet<NaiveDate> = self
-            .records
-            .iter()
-            .chain(&self.observed)
-            .filter_map(|r| business_day(&r.time))
-            .filter(|d| *d != today && !self.completed.contains(d))
-            .collect();
+        let new = self.past_days(now);
         let Some(&last) = new.last() else {
             return Ok(None);
         };
@@ -173,9 +183,7 @@ impl Recorder {
             // shortcut: 지우기 실패는 무시한다(내용은 모두 _완료에 있음). 남은 ~완료전환_ 파일은 사람이 지운다.
             let _ = fs::remove_file(&aside);
         }
-        self.completed.extend(new);
-        let completed = &self.completed;
-        let keep = |r: &Record| business_day(&r.time).is_none_or(|d| !completed.contains(&d));
+        let keep = |r: &Record| business_day(&r.time).is_none_or(|d| !new.contains(&d));
         self.records.retain(keep);
         self.observed.retain(keep);
         self.live_stem = live_stem(&self.tag, now);

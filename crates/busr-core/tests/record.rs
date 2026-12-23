@@ -323,8 +323,8 @@ fn record_observed_sheet_follows_business_day() {
     let obs = |time| {
         record([
             time,
-            "도착 누락",
-            "C (01003) · 3번째",
+            "종점도착 누락",
+            "C (01003) · 3번째 정류소",
             "650",
             "서울74사1234",
         ])
@@ -363,6 +363,11 @@ fn record_observed_sheet_follows_business_day() {
         ["2026-12-08 전체데이터(시간순)", "누락 관찰", "650", "9401"]
     );
     assert_eq!(observed(rec.live_path()), ["2026-12-09 03:20:00"]);
+    // 관찰 탭은 정류소 머리글만 다르다 (DBR D107)
+    let all = sheets(rec.live_path());
+    let head = |sheet: &str| all.iter().find(|(n, ..)| n == sheet).unwrap().1[0][2].clone();
+    assert_eq!(head("누락 관찰"), "마지막으로 탐지된 정류소이름(번호)");
+    assert_eq!(head("2026-12-09"), "정류소이름(번호)");
     assert!(!rec.unsaved());
 }
 
