@@ -310,14 +310,6 @@ fn routes_locked(
 }
 
 impl Confirm {
-    /// 기록을 시작하기 전에만 뜻이 있다: 띄워 둔 사이 기록이 시작되면 닫는다. 두면 [예]가 중지 예약이나 새 기록 표를 지운다
-    fn before_start(self) -> bool {
-        matches!(
-            self,
-            Self::CancelSchedule | Self::PreviousRecords | Self::ScheduleOver(_)
-        )
-    }
-
     fn text(&self) -> (&'static str, &'static str) {
         const PREVIOUS: &str = "이전 기록이 있습니다.\n기록을 새로 시작하면 화면의 이전 기록이 지워지고,\n새로운 파일에 기록됩니다.\n(저장된 엑셀 파일은 유지됩니다)";
         match self {
@@ -334,6 +326,18 @@ impl Confirm {
             Self::Quit => ("종료 확인", "프로그램을 종료하시겠습니까?"),
         }
     }
+}
+
+/// 시작 전에만 뜻이 있는 창을 닫는다. 띄워 둔 사이 예약 시각에 기록이 시작된 뒤 답하면
+/// 중지 예약을 풀거나 기록 중인 표를 지운다 (DBR D127).
+fn close_start_dialogs(confirm: &mut Option<Confirm>, schedule: &mut Option<ScheduleDialog>) {
+    confirm.take_if(|c| {
+        matches!(
+            c,
+            Confirm::CancelSchedule | Confirm::PreviousRecords | Confirm::ScheduleOver(_)
+        )
+    });
+    schedule.take_if(|d| d.start());
 }
 
 /// OS 보관소 조작 결과
@@ -753,6 +757,11 @@ impl App {
                 Outcome::Close => self.interval_dialog = None,
             }
         }
+        // 예약 시각이 되어 기록이 시작되면 닫는다: 기록 중에는 노선을 바꾸지 않는다 (D005)
+        if self.locked() {
+            self.search_dialog = None;
+            close_start_dialogs(&mut self.confirm, &mut self.schedule_dialog);
+        }
         if let Some(dialog) = &mut self.schedule_dialog {
             let start = dialog.start();
             match dialog.show(ctx) {
@@ -779,11 +788,6 @@ impl App {
                 }
                 Outcome::Close => self.reanalyze_dialog = None,
             }
-        }
-        // 예약 시각이 되어 기록이 시작되면 닫는다: 기록 중에는 노선을 바꾸지 않는다 (D005)
-        if self.locked() {
-            self.search_dialog = None;
-            self.confirm = self.confirm.filter(|c| !c.before_start());
         }
         if let Some(dialog) = &mut self.search_dialog {
             match dialog.show(ctx, &self.config.list, &mut self.config.favorites) {
@@ -2709,15 +2713,29 @@ mod tests {
         // 예약: 2초 전부터, 지난 뒤에도 (작업 스레드가 아직 답하지 않았다)
         assert!(!locked(false, false, Some(at(13))));
         assert!(locked(false, false, Some(at(12))) && locked(false, false, Some(at(5))));
-        // 기록이 시작되면 닫는 확인 창
-        let over = Confirm::ScheduleOver((at(0), None));
-        assert_eq!(
-            [Confirm::CancelSchedule, Confirm::PreviousRecords, over].map(Confirm::before_start),
-            [true; 3]
-        );
-        assert_eq!(
-            [Confirm::StopScheduled, Confirm::Stop, Confirm::Quit].map(Confirm::before_start),
-            [false; 3]
-        );
+    }
+
+    #[test]
+    fn app_start_closes_dialogs_asked_before_it() {
+        let now = Local::now().naive_local();
+        for (asked, closes) in [
+            (Confirm::CancelSchedule, true),
+            (Confirm::PreviousRecords, true),
+            (Confirm::ScheduleOver((now, None)), true),
+            (Confirm::StopScheduled, false),
+            (Confirm::Stop, false),
+            (Confirm::Quit, false),
+        ] {
+            let title = asked.text().0;
+            let mut confirm = Some(asked);
+            close_start_dialogs(&mut confirm, &mut None);
+            assert_eq!(confirm.is_none(), closes, "{title}");
+        }
+        // 예약 창: 시작 예약만 닫고 중지 예약은 둔다
+        for start in [true, false] {
+            let mut schedule = Some(ScheduleDialog::new(start, now));
+            close_start_dialogs(&mut None, &mut schedule);
+            assert_eq!(schedule.is_none(), start);
+        }
     }
 }

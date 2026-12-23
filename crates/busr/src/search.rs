@@ -4,11 +4,12 @@
 use busr_core::search::{RouteRow, SearchError, field};
 use eframe::egui::{
     self, Align, EventFilter, Id, Key, KeyboardShortcut, Layout, Modifiers, PointerButton, Rect,
-    RichText, ScrollArea, Sense, TextEdit, TextStyle, Ui,
+    RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui,
 };
 
 use crate::app::{table_row, text_k, tick_box};
 use crate::dialogs::{cancelled, keyed, modal, title_bar};
+use crate::map::{route_color, type_label};
 
 /// [노선 추가 (N)]
 pub const ADD_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter);
@@ -52,8 +53,8 @@ pub struct SearchDialog {
     asked: Option<String>,
     hint: String,
     rows: Vec<RouteRow>,
-    /// 체크한 노선 (ID, 이름), 체크한 차례대로. 다시 검색해도 남는다
-    picked: Vec<(String, String)>,
+    /// 체크한 노선, 체크한 차례대로. 다시 검색해도 남는다
+    picked: Vec<RouteRow>,
     /// 강조된 줄: 즐겨찾기 추가·삭제 대상
     cur: Option<(Table, usize)>,
     /// 처음 그렸다 (검색어 칸에 초점을 한 번 준다)
@@ -81,16 +82,24 @@ fn length_text(raw: &str) -> String {
     }
 }
 
+/// 노선유형 이름("간선")의 노선 색
+fn label_color(label: &str) -> egui::Color32 {
+    let code = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+        .into_iter()
+        .find(|c| type_label(c) == label);
+    route_color(code.unwrap_or_default())
+}
+
 /// 체크를 켜고 끈다. 이미 노선 목록에 있는 노선은 그대로 둔다.
-fn toggle(picked: &mut Vec<(String, String)>, listed: &[(String, String)], row: &RouteRow) {
+fn toggle(picked: &mut Vec<RouteRow>, listed: &[(String, String)], row: &RouteRow) {
     let id = field(row, "route_id");
     if id.is_empty() || listed.iter().any(|(i, _)| i == id) {
         return;
     }
-    if let Some(at) = picked.iter().position(|(i, _)| i == id) {
+    if let Some(at) = picked.iter().position(|p| field(p, "route_id") == id) {
         picked.remove(at);
     } else {
-        picked.push((id.to_owned(), field(row, "name").to_owned()));
+        picked.push(row.clone());
     }
 }
 
@@ -158,7 +167,7 @@ impl SearchDialog {
             ui.vertical_centered(|ui| ui.label(&self.hint));
             let row_h = ui.text_style_height(&TextStyle::Small) + 6.0;
             // 결과 표는 창에 남는 높이만큼
-            let results_h = (screen.y - (290.0 + 22.0 * FAVORITE_ROWS) * k).clamp(80.0, 340.0 * k);
+            let results_h = (screen.y - (342.0 + 22.0 * FAVORITE_ROWS) * k).clamp(80.0, 340.0 * k);
             let mut flip = None;
             let mut table = |ui: &mut Ui, which, rows: &[RouteRow], h, cur: &mut Option<_>| {
                 let marks = Marks {
@@ -178,13 +187,13 @@ impl SearchDialog {
                 toggle(&mut self.picked, listed, &row);
             }
             ui.add_space(4.0);
-            ui.label(self.picked_text());
+            self.picked_cards(ui);
             if let Some(a) = self.buttons(ui, favorites) {
                 action = a;
             }
         });
         if add && !self.picked.is_empty() {
-            action = SearchAction::Add(self.picked.clone());
+            action = SearchAction::Add(self.routes());
         }
         if cancelled(&response) {
             action = SearchAction::Close;
@@ -200,7 +209,7 @@ impl SearchDialog {
                 go = ui.add_enabled(ready, keyed("검색", "Enter")).clicked();
                 let edit = ui.add(
                     TextEdit::singleline(&mut self.query)
-                        .hint_text("노선번호나 버스회사 이름 (예: 101, N37, 영인운수 — 노선번호의 알파벳은 대문자로)")
+                        .hint_text("노선번호나 버스회사 이름 (예: 101, N37, ○○운수 — 노선번호의 알파벳은 대문자로)")
                         .desired_width(f32::INFINITY),
                 );
                 let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -214,15 +223,57 @@ impl SearchDialog {
         go.then(|| self.search()).flatten()
     }
 
-    fn picked_text(&self) -> String {
-        if self.picked.is_empty() {
-            return "고른 노선: 없음 — 줄의 체크 칸을 누르거나 줄을 두 번 눌러 고르세요.".into();
+    /// 체크한 노선 (ID, 이름)
+    fn routes(&self) -> Vec<(String, String)> {
+        let text = |p, key| field(p, key).to_owned();
+        let route = |p| (text(p, "route_id"), text(p, "name"));
+        self.picked.iter().map(route).collect()
+    }
+
+    /// 고른 노선 카드 (DBR D085 노선 카드 모양). 누르면 뺀다: 다시 검색하지 않고도 뺄 수 있게.
+    /// 높이는 늘 두 줄 남짓이라 골라도 창이 움직이지 않고, 넘치면 셋째 줄이 조금 보여 스크롤할 것이 있음을 안다
+    fn picked_cards(&mut self, ui: &mut Ui) {
+        let k = text_k(ui);
+        let h = 28.0 * k;
+        let height = (h + ui.spacing().item_spacing.y) * 2.0 + 8.0 * k;
+        let mut remove = None;
+        ScrollArea::vertical()
+            .id_salt("picked")
+            .auto_shrink(false)
+            .max_height(height)
+            .min_scrolled_height(height)
+            .show(ui, |ui| {
+                ui.spacing_mut().interact_size.y = h;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("고른 노선:");
+                    if self.picked.is_empty() {
+                        ui.weak("없음 — 줄의 체크 칸을 누르거나 줄을 두 번 눌러 고르세요.");
+                    }
+                    for (i, row) in self.picked.iter().enumerate() {
+                        let (name, rtype) = (field(row, "name"), field(row, "type"));
+                        let text = (
+                            RichText::new(format!("{}", i + 1)).small().weak(),
+                            RichText::new(name).strong(),
+                            RichText::new(rtype).small(),
+                            RichText::new("×"),
+                        );
+                        let card = egui::Button::new(text)
+                            .min_size(egui::vec2(0.0, h))
+                            .stroke(Stroke::new(2.0, label_color(rtype)));
+                        let card = ui.add(card).on_hover_text("누르면 고른 노선에서 뺍니다");
+                        card.widget_info(|| {
+                            let label = format!("{name} {rtype} 고른 노선에서 빼기");
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+                        });
+                        if card.clicked() {
+                            remove = Some(i);
+                        }
+                    }
+                });
+            });
+        if let Some(i) = remove {
+            self.picked.remove(i);
         }
-        let names = self.picked.iter().enumerate();
-        let names: Vec<String> = names
-            .map(|(i, (_, name))| format!("{}. {name}", i + 1))
-            .collect();
-        format!("고른 노선: {}", names.join(" · "))
     }
 
     fn buttons(&mut self, ui: &mut Ui, favorites: &mut Vec<RouteRow>) -> Option<SearchAction> {
@@ -263,7 +314,7 @@ impl SearchDialog {
                 let key = ui.ctx().format_shortcut(&ADD_KEY);
                 let add = keyed(&format!("노선 추가 ({n})"), &key);
                 if ui.add_enabled(n > 0, add).clicked() {
-                    action = Some(SearchAction::Add(self.picked.clone()));
+                    action = Some(SearchAction::Add(self.routes()));
                 }
             });
         });
@@ -273,7 +324,7 @@ impl SearchDialog {
 
 /// 줄의 체크 칸을 정하는 것
 struct Marks<'a> {
-    picked: &'a [(String, String)],
+    picked: &'a [RouteRow],
     listed: &'a [(String, String)],
 }
 
@@ -390,7 +441,7 @@ fn draw_row(
 ) {
     let id = field(row, "route_id");
     let listed = marks.listed.iter().any(|(i, _)| i == id);
-    let order = marks.picked.iter().position(|(i, _)| i == id);
+    let order = marks.picked.iter().position(|p| field(p, "route_id") == id);
     let checked = listed || order.is_some();
     line.widget_info(|| {
         let name = format!(
@@ -604,7 +655,11 @@ mod tests {
         }
 
         fn picked(&self) -> Vec<&str> {
-            self.dialog.picked.iter().map(|(_, n)| n.as_str()).collect()
+            self.dialog
+                .picked
+                .iter()
+                .map(|p| field(p, "name"))
+                .collect()
         }
     }
 
@@ -619,6 +674,13 @@ mod tests {
         assert_eq!(length_text("173"), "173.0");
         assert_eq!(length_text(""), "");
         assert_eq!(length_text("약 3"), "약 3");
+    }
+
+    #[test]
+    fn search_card_color_follows_type() {
+        for code in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] {
+            assert_eq!(label_color(type_label(code)), route_color(code), "{code}");
+        }
     }
 
     #[test]
@@ -684,14 +746,22 @@ mod tests {
         // 다시 검색해도 남고, 같은 노선은 즐겨찾기 표에서도 체크되어 있다
         rig.results(&["6630"]);
         rig.check("6630", 0);
-        assert!(rig.has("고른 노선: 1. 9401 · 2. 650 · 3. 6630"));
         assert!(rig.has("노선 추가 (3)"));
         rig.check("9401", 0); // 즐겨찾기 표의 9401
         assert_eq!(rig.picked(), ["650", "6630"], "풀면 뒤 번호가 당겨진다");
+        // 카드를 누르면 지금 결과 표에 없는 노선도 뺀다 (표의 6630 다음이 카드)
+        rig.click("6630", 1);
+        assert_eq!(rig.picked(), ["650"]);
+        rig.check("6630", 0);
+        rig.click("650", 0);
+        assert_eq!(rig.picked(), ["6630"]);
+        rig.results(&["650"]);
+        rig.check("650", 0);
+        assert_eq!(rig.picked(), ["6630", "650"]);
         let SearchAction::Add(routes) = rig.key(Key::Enter, Modifiers::COMMAND) else {
             panic!("노선 추가");
         };
-        let want = [("id650", "650"), ("id6630", "6630")];
+        let want = [("id6630", "6630"), ("id650", "650")];
         assert_eq!(routes, want.map(|(i, n)| (i.to_owned(), n.to_owned())));
     }
 
