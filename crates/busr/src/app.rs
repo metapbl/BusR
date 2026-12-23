@@ -33,7 +33,7 @@ use crate::images;
 use crate::keys::{self, Keys, Verdict};
 use crate::log::Log;
 use crate::map::{self, Icons, RouteMap};
-use crate::search::{SearchAction, SearchDialog};
+use crate::search::{ADD_KEY, SearchAction, SearchDialog};
 use crate::theme::{self, System};
 
 /// 가장 작은 글자 크기: 9pt (96dpi에서 12px, F11)
@@ -804,6 +804,15 @@ impl App {
                     (
                         ctx.format_shortcut(&FOLDER_KEY),
                         "기록 중인 파일의 폴더 열기",
+                    ),
+                    (
+                        "Enter".to_owned(),
+                        "노선 검색 창: 검색, 표에서는 고른 줄 체크",
+                    ),
+                    ("↑ ↓".to_owned(), "노선 검색 창: 표에서 줄 옮기기"),
+                    (
+                        ctx.format_shortcut(&ADD_KEY),
+                        "노선 검색 창: 체크한 노선 추가",
                     ),
                 ];
                 dialogs::shortcuts(ctx, &keys)
@@ -2155,8 +2164,10 @@ mod tests {
     /// 메뉴가 아니라 지도 위 탭으로 옮긴 것
     const ROUTE_PANEL: &str = "지도 왼쪽 노선 목록";
 
-    /// v1.60 메뉴 항목 → 새 메뉴 (F11 "v1.60에서 쓸 수 있던 것은 새 메뉴에서 찾을 수 있다")
-    const OLD_TO_NEW: [(&str, &str, &str); 13] = [
+    /// 파이썬 v1.24와 DBR v1.60의 메뉴 항목 → 새 메뉴 (F7: 쓸 수 있던 것은 새 메뉴에서 찾을 수 있다)
+    const OLD_TO_NEW: [(&str, &str, &str); 15] = [
+        ("[노선 검색] 노선 검색 열기", "노선 검색", ""),
+        ("[운행 횟수 · 교대 설정]", "설정", "운행 횟수 · 교대 설정"),
         ("[메뉴] 인증키 입력", "설정", "인증키 입력"),
         ("[메뉴] 갱신주기 입력", "설정", "갱신주기 입력"),
         ("[메뉴] 기록 시작", "기록", "기록 시작"),
@@ -2185,7 +2196,7 @@ mod tests {
     ];
 
     #[test]
-    fn app_menus_cover_v1_60() {
+    fn app_menus_cover_original() {
         let themes: Vec<&str> = MENU_THEME.iter().map(|(l, _)| *l).collect();
         for (old, menu, item) in OLD_TO_NEW {
             assert!(
@@ -2196,12 +2207,17 @@ mod tests {
                 "기록" => MENU_RECORD.to_vec(),
                 "설정" => [&MENU_SETTINGS[..], &themes].concat(),
                 "도움말" => MENU_HELP.to_vec(),
-                _ => vec![""], // 노선 목록 패널
+                _ => vec![""], // 노선 목록 패널, 바로 창을 여는 [노선 검색]
             };
             assert!(items.contains(&item), "{old} → [{menu}] {item} 없음");
         }
-        // F11에서 더한 것: 시스템 기본 테마, 단축키 목록
-        assert!(themes.contains(&"시스템 기본") && MENU_HELP.contains(&"단축키"));
+        // DBR 메뉴 그대로 (D022), [기록]과 [설정] 사이에 [노선 검색]만 더함
+        assert_eq!(MENUS, ["기록", "노선 검색", "설정", "도움말"]);
+        assert_eq!(MENU_RECORD[2], "기록 파일 다시 분석…");
+        assert_eq!(MENU_SETTINGS[6], "로그 파일 저장");
+        assert_eq!(themes, ["시스템 기본", "라이트모드", "다크모드"]);
+        assert_eq!(MENU_HELP[0], "단축키");
+        assert_eq!(MENU_HELP[3], "사용 설명");
     }
 
     #[test]
