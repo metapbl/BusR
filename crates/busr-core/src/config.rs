@@ -45,7 +45,9 @@ pub struct Config {
     pub log_file: bool,
     /// `[options] refresh_interval` — 갱신 주기(초)
     pub refresh_interval: u64,
-    /// `[routes] selected` — 고른 노선 (노선ID, 노선명), 고른 순서대로 (D014, 첫 노선이 파일 이름 태그 D012)
+    /// `[routes] list` — 노선 목록에 있는 노선 (노선ID, 노선명), 더한 순서대로 (D023)
+    pub list: Vec<(String, String)>,
+    /// `[routes] selected` — 그중 체크한(기록할) 노선, 목록 순서대로 (D014, 첫 노선이 파일 이름 태그 D012)
     pub selected: Vec<(String, String)>,
     /// `[route_rules]` — 노선명별 (하루 운행 횟수, 교대 회차), 0은 없음. 목록에서 뺀 노선 것도 남긴다 (D023)
     pub rules: Vec<(String, (usize, usize))>,
@@ -64,6 +66,7 @@ impl Default for Config {
             source_sheet: true,
             log_file: true,
             refresh_interval: DEFAULT_INTERVAL,
+            list: Vec::new(),
             selected: Vec::new(),
             rules: Vec::new(),
             theme: Theme::System,
@@ -126,14 +129,18 @@ impl Config {
             Some("dark") => Theme::Dark,
             _ => Theme::System,
         };
-        for item in doc.get("routes", "selected").unwrap_or("").split(',') {
-            if let Some((rid, rnm)) = item.trim().split_once(':')
-                && !rid.is_empty()
-                && !rnm.is_empty()
-            {
-                upsert(&mut c.selected, rid, rnm.to_owned());
+        c.list = routes(&doc, "list");
+        c.selected = routes(&doc, "selected");
+        // `list`가 없거나(D023 전 파일) 빠진 노선이 있으면 체크한 노선을 목록에 더한다
+        for route in &c.selected {
+            if !c.list.iter().any(|(i, _)| *i == route.0) {
+                c.list.push(route.clone());
             }
         }
+        let checked = std::mem::take(&mut c.selected);
+        c.selected.clone_from(&c.list);
+        c.selected
+            .retain(|(i, _)| checked.iter().any(|(s, _)| s == i));
         for (name, v) in doc.section("route_rules").into_iter().flatten() {
             let (trips, shift) = v.split_once(',').unwrap_or((v, "0"));
             if let (Ok(trips), Ok(shift)) = (trips.trim().parse(), shift.trim().parse()) {
@@ -165,12 +172,10 @@ impl Config {
             self.refresh_interval.to_string(),
         );
         doc.set("options", "theme", self.theme.ini().to_owned());
-        let selected: Vec<String> = self
-            .selected
-            .iter()
-            .map(|(rid, rnm)| format!("{rid}:{rnm}"))
-            .collect();
-        doc.set("routes", "selected", selected.join(","));
+        for (key, list) in [("list", &self.list), ("selected", &self.selected)] {
+            let items: Vec<String> = list.iter().map(|(i, n)| format!("{i}:{n}")).collect();
+            doc.set("routes", key, items.join(","));
+        }
         if !self.rules.is_empty() || doc.section("route_rules").is_some() {
             *doc.section_mut("route_rules") = self
                 .rules
@@ -199,6 +204,39 @@ impl Config {
         })?;
         Ok(())
     }
+
+    /// 목록에 있는 노선을 체크하거나 푼다. 체크한 노선은 목록 순서를 지킨다 (D023)
+    pub fn check_route(&mut self, id: &str, on: bool) {
+        let checked = std::mem::take(&mut self.selected);
+        self.selected = self.list.clone();
+        self.selected.retain(|(i, _)| {
+            if i == id {
+                on
+            } else {
+                checked.iter().any(|(s, _)| s == i)
+            }
+        });
+    }
+
+    /// 목록에서 삭제한다. 운행 횟수·교대는 남긴다 (D023)
+    pub fn remove_route(&mut self, id: &str) {
+        self.list.retain(|(i, _)| i != id);
+        self.selected.retain(|(i, _)| i != id);
+    }
+}
+
+/// [routes]의 `노선ID:노선명,…`. 틀린 항목은 버린다
+fn routes(doc: &Doc, key: &str) -> Vec<(String, String)> {
+    let mut list = Vec::new();
+    for item in doc.get("routes", key).unwrap_or("").split(',') {
+        if let Some((rid, rnm)) = item.trim().split_once(':')
+            && !rid.is_empty()
+            && !rnm.is_empty()
+        {
+            upsert(&mut list, rid, rnm.to_owned());
+        }
+    }
+    list
 }
 
 /// [favorites] `data`를 항목 목록으로. 없거나 JSON 목록이 아니면 `None` (원본 `_load_favorites`는 빈 목록)

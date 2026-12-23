@@ -42,6 +42,8 @@ pub enum Command {
         id: String,
         name: String,
     },
+    /// 노선 목록 전체 (ID, 이름): 더하거나 지울 때마다, `AddRoute`보다 먼저 (D023)
+    SetRouteList(Vec<(String, String)>),
     /// 노선 목록에서 체크 해제
     RemoveRoute(String),
     /// 노선 검색 (원본 【6-20】, D024). 앞뒤 빈칸을 뗀 검색어: [`Update::SearchDone`]으로 답한다
@@ -75,10 +77,8 @@ pub enum Command {
 pub enum Update {
     /// 판정이 알린 일
     Judge(Event),
-    /// 노선 준비 끝 (DBR 원본 【6-20】 "노선 초기화 완료"): 노선 목록과 그중 기록할 노선, 모두 (ID, 이름) 노선 번호 순.
-    /// 선택에서 목록에 없는 노선은 빠졌다 (원본은 이것을 ini에 저장). `types`: 노선 ID → 종류 코드 (DBR D085)
+    /// 노선 준비 끝 (DBR 원본 【6-20】 "노선 초기화 완료"): 기록할 노선 (ID, 이름) 목록 순서대로. `types`: 노선 ID → 종류 코드 (DBR D085)
     RoutesReady {
-        list: Vec<(String, String)>,
         selected: Vec<(String, String)>,
         types: HashMap<String, String>,
     },
@@ -272,7 +272,6 @@ impl Session {
                 let selected = self.judge.routes().iter();
                 let selected = selected.map(|r| (r.id.clone(), r.name.clone())).collect();
                 self.send(Update::RoutesReady {
-                    list: self.judge.route_list().to_vec(),
                     selected,
                     types: self.judge.route_types().clone(),
                 });
@@ -291,6 +290,7 @@ impl Session {
                 let events = self.judge.add_route(&mut self.client, &id, &name);
                 self.send_events(events);
             }
+            Command::SetRouteList(list) => self.judge.set_route_list(list),
             Command::RemoveRoute(id) => self.judge.remove_route(&id),
             Command::Search(query) => self.search(query),
             Command::Start => {

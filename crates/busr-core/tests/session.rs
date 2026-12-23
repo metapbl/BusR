@@ -407,10 +407,10 @@ fn routes_load_from_saved_ids_in_saved_order() {
         ("R1".into(), "가".into()),
     ];
     rig.session.command(Command::LoadRoutes(saved.clone()));
-    let Some(Update::RoutesReady { list, selected, .. }) = rig.take().pop() else {
+    let Some(Update::RoutesReady { selected, .. }) = rig.take().pop() else {
         panic!("노선 준비");
     };
-    assert_eq!((list, selected), (saved.clone(), saved));
+    assert_eq!(selected, saved);
     assert_eq!(server.count("getBusRouteList"), 0);
 }
 
@@ -1000,32 +1000,35 @@ fn search_by_company_does_not_keep_partial_routes() {
     );
 }
 
-/// 검색해 더한 노선은 체크를 풀었다 다시 켜도 더한 차례 자리로 돌아간다: 첫 노선이 파일 이름이 된다 (D012·D023)
+/// 체크를 풀었다 켠 노선은 목록의 제자리로, 지웠다 다시 넣은 노선은 맨 뒤로: 첫 노선이 파일 이름이 된다 (D012·D023)
 #[test]
 fn added_routes_keep_their_place() {
     let server = Server::start();
     one_route(&server, false);
-    let mut rig = Rig::new(&server, "added_order");
-    rig.session.command(Command::LoadRoutes(Vec::new()));
-    let add = |id: &str| Command::AddRoute {
-        id: id.into(),
-        name: format!("노선{id}"),
-    };
-    for id in ["B", "C"] {
-        rig.session.command(add(id));
-    }
-    rig.session.command(Command::RemoveRoute("B".into()));
-    rig.session.command(add("B"));
-    rig.take();
-    rig.session.command(Command::Start);
-    let updates = rig.take();
-    let path = updates.iter().find_map(|u| {
-        if let Update::Started { path, .. } = u {
-            Some(path.display().to_string())
-        } else {
-            None
+    let start = |name: &str, relist: Option<&[&str]>| {
+        let mut rig = Rig::new(&server, name);
+        let pair = |id: &str| (id.to_owned(), format!("노선{id}"));
+        let list = |ids: &[&str]| Command::SetRouteList(ids.iter().map(|i| pair(i)).collect());
+        let add = |id: &str| {
+            let (id, name) = pair(id);
+            Command::AddRoute { id, name }
+        };
+        rig.session.command(Command::LoadRoutes(Vec::new()));
+        rig.session.command(list(&["B", "C"]));
+        rig.session.command(add("B"));
+        rig.session.command(add("C"));
+        rig.session.command(Command::RemoveRoute("B".into()));
+        if let Some(ids) = relist {
+            rig.session.command(list(ids));
         }
-    });
-    let path = path.unwrap_or_else(|| panic!("시작: {updates:?}"));
+        rig.session.command(add("B"));
+        rig.take();
+        rig.session.command(Command::Start);
+        let path = rig.take().into_iter().find_map(started_path);
+        path.expect("기록 시작").display().to_string()
+    };
+    let path = start("added_check", None);
     assert!(path.contains("노선B_외1_"), "{path}");
+    let path = start("added_delete", Some(&["C", "B"]));
+    assert!(path.contains("노선C_외1_"), "{path}");
 }

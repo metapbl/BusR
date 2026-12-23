@@ -70,6 +70,8 @@ pub const MENUS: [&str; 4] = ["기록", "노선 검색", "설정", "도움말"];
 const DOT: f32 = 10.0;
 /// 노선 목록 패널 폭 (D085)
 const ROUTES_W: f32 = 140.0;
+/// 노선 목록이 비었을 때 (D013)
+const NO_ROUTES: &str = "[노선 검색]에서 노선을 고르세요";
 /// 접은 노선 목록: 펼치기 단추만
 const FOLDED_W: f32 = 36.0;
 
@@ -161,8 +163,6 @@ pub struct App {
     worker: Option<JoinHandle<()>>,
     log: Log,
     log_open: bool,
-    /// 노선 목록 (ID, 이름), 노선 번호 순
-    route_list: Vec<(String, String)>,
     /// 노선 ID → 노선 종류 코드 (노선 목록 묶음·색 점, D085)
     route_types: HashMap<String, String>,
     /// 노선 목록 패널이 펼쳐져 있다
@@ -401,7 +401,6 @@ impl App {
             worker,
             log,
             log_open: true,
-            route_list: Vec::new(),
             route_types: HashMap::new(),
             routes_open: true,
             routes_need: 0.0,
@@ -451,6 +450,7 @@ impl App {
         self.ready = false;
         self.note("노선 불러오는 중...");
         self.send(Command::LoadRoutes(self.config.selected.clone()));
+        self.send(Command::SetRouteList(self.config.list.clone()));
     }
 
     fn send(&self, cmd: Command) {
@@ -470,21 +470,13 @@ impl App {
     }
 
     /// 노선 준비 끝 (원본 【6-20】 `_init_route_map_panels`)
-    fn routes_ready(
-        &mut self,
-        list: Vec<(String, String)>,
-        selected: Vec<(String, String)>,
-        types: HashMap<String, String>,
-    ) {
-        self.route_list = list;
-        self.route_types = types;
-        // 원본: 목록에 없는 선택 노선은 빼고 저장
-        self.config.selected = selected;
-        self.save_config();
+    fn routes_ready(&mut self, types: HashMap<String, String>) {
+        self.route_types.extend(types);
         let selected = &self.config.selected;
         self.maps
             .retain(|name, _| selected.iter().any(|(_, n)| n == name));
-        self.ready = true;
+        // 불러오는 동안 검색 창에서 더한 노선은 아직 받는 중이다
+        self.ready = self.adding.is_empty();
         if self
             .map_route
             .as_ref()
@@ -506,11 +498,7 @@ impl App {
                 self.keys_checked(main, back.as_ref());
             }
             match update {
-                Update::RoutesReady {
-                    list,
-                    selected,
-                    types,
-                } => self.routes_ready(list, selected, types),
+                Update::RoutesReady { types, .. } => self.routes_ready(types),
                 Update::Judge(Event::RouteLoaded(r)) => {
                     // 더한 노선 (노선 준비 중의 노선 정보는 RoutesReady가 끝을 알린다)
                     if let Some(at) = self.adding.iter().position(|id| *id == r.id) {
@@ -565,7 +553,7 @@ impl App {
                 }
                 Update::NoRoutes => {
                     self.notice = Some(
-                        "선택된 노선이 없습니다. 왼쪽 노선 목록에서 노선을 체크하세요.".into(),
+                        "선택된 노선이 없습니다. [노선 검색]에서 노선을 고르거나 왼쪽 노선 목록에서 체크하세요.".into(),
                     );
                 }
                 Update::StartFailed(e) => self.notice = Some(format!("엑셀 파일 생성 실패: {e}")),
@@ -758,7 +746,7 @@ impl App {
             self.search_dialog = None;
         }
         if let Some(dialog) = &mut self.search_dialog {
-            match dialog.show(ctx, &self.route_list, &mut self.config.favorites) {
+            match dialog.show(ctx, &self.config.list, &mut self.config.favorites) {
                 SearchAction::None => {}
                 SearchAction::Search(query) => self.send(Command::Search(query)),
                 SearchAction::Add(routes) => {
@@ -1017,23 +1005,7 @@ impl App {
 
     /// 노선 목록 체크 (원본 【6-20-3】)
     fn check_route(&mut self, id: &str, name: &str, checked: bool) {
-        let mut chosen: Vec<&str> = self
-            .config
-            .selected
-            .iter()
-            .map(|(i, _)| i.as_str())
-            .collect();
-        if checked {
-            chosen.push(id);
-        } else {
-            chosen.retain(|i| *i != id);
-        }
-        self.config.selected = self
-            .route_list
-            .iter()
-            .filter(|(i, _)| chosen.contains(&i.as_str()))
-            .cloned()
-            .collect();
+        self.config.check_route(id, checked);
         self.save_config();
         if checked {
             self.request_route(id, name);
@@ -1045,6 +1017,17 @@ impl App {
             }
             self.note(&format!("노선 제외: [{name}]"));
         }
+    }
+
+    /// [✕]: 노선 목록에서 지운다. 다시 검색해 넣을 수 있어 묻지 않는다 (D023)
+    fn delete_route(&mut self, id: &str, name: &str) {
+        if self.config.selected.iter().any(|(i, _)| i == id) {
+            self.check_route(id, name, false);
+        }
+        self.config.remove_route(id);
+        self.save_config();
+        self.send(Command::SetRouteList(self.config.list.clone()));
+        self.note(&format!("노선 목록에서 삭제: [{name}]"));
     }
 
     /// 노선 정보를 받아 판정 대상에 넣는다. 다 받을 때까지 기록을 시작할 수 없다
@@ -1060,9 +1043,10 @@ impl App {
 
     /// 노선 검색 창에서 고른 노선을 차례대로 목록 끝에 체크된 채 더하고, 첫 노선의 지도를 보인다 (D018·D023)
     fn add_routes(&mut self, routes: &[(String, String)]) {
-        self.route_list.extend_from_slice(routes);
+        self.config.list.extend_from_slice(routes);
         self.config.selected.extend_from_slice(routes);
         self.save_config();
+        self.send(Command::SetRouteList(self.config.list.clone()));
         for (id, name) in routes {
             self.request_route(id, name);
         }
@@ -1103,7 +1087,7 @@ impl App {
         });
     }
 
-    /// 노선 목록 패널 (D085): 종류별 묶음, 체크 = 기록 대상, 체크한 노선 줄 누름 = 그 노선 지도
+    /// 노선 목록 패널 (D085·D013·D023): 고른 노선을 더한 순서대로(DBR은 종류별 묶음), 체크 = 기록 대상, 체크한 노선 줄 누름 = 그 노선 지도, [✕] = 목록에서 삭제
     fn route_panel(&mut self, ui: &mut Ui) {
         if !self.routes_open {
             Panel::left("routes_folded")
@@ -1142,21 +1126,16 @@ impl App {
                     });
                 });
                 ui.separator();
-                if self.route_list.is_empty() {
-                    ui.weak(self.no_routes_text());
+                if self.config.list.is_empty() {
+                    ui.weak(NO_ROUTES);
                     return;
                 }
-                // 체크 상자만 잠근다: 기록 중에도 지도는 바꿔 본다
+                // 체크 상자와 [✕]만 잠근다: 기록 중에도 지도는 바꿔 본다
                 let unlocked = self.ready && !self.recording();
-                let list = self.route_list.clone();
-                let groups = route_groups(&list, &self.route_types);
+                let list = self.config.list.clone();
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    for (label, routes) in groups {
-                        ui.add_space(4.0);
-                        ui.weak(label);
-                        for (id, name) in routes {
-                            self.route_row(ui, id, name, unlocked, w);
-                        }
+                    for (id, name) in &list {
+                        self.route_row(ui, id, name, unlocked, w);
                     }
                 });
             });
@@ -1202,7 +1181,9 @@ impl App {
             }
             let d = DOT * text_k(ui);
             let (dot, _) = ui.allocate_exact_size(egui::vec2(d, d), egui::Sense::hover());
-            let color = map::route_color(self.route_types.get(id).map_or("", String::as_str));
+            // 다시 켠 뒤 아직 체크하지 않은 노선은 종류를 모른다: 회색
+            let rtype = self.route_types.get(id);
+            let color = rtype.map_or(weak, |t| map::route_color(t));
             if checked {
                 // 테두리: 노선 색의 대비가 3:1에 못 미쳐도 점이 배경과 갈리게 (D050)
                 ui.painter()
@@ -1220,21 +1201,30 @@ impl App {
                 .add(egui::Label::new(label).selectable(false))
                 .rect
                 .right();
-            if self.recording()
-                && checked
-                && let Some(m) = self.maps.get(name)
-            {
-                let count = ui
-                    .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.weak(format!("{}대", m.running()))
-                    })
-                    .inner
-                    .rect;
-                // 줄 밖 여백은 패널 폭에서 줄 폭을 뺀 만큼
-                let content =
-                    name_right - rect.left() + ui.spacing().item_spacing.x + count.width();
-                self.routes_need = self.routes_need.max(panel_w - rect.width() + content);
-            }
+            // 줄 오른쪽: 기록 중에는 [✕]를 쓸 수 없으니 그 자리에 운행 대수
+            let end = ui
+                .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !self.recording() {
+                        let x = ui
+                            .add_enabled(unlocked, egui::Button::new("×").small())
+                            .on_hover_text("노선 목록에서 삭제");
+                        x.widget_info(|| {
+                            let label = format!("{name} 목록에서 삭제");
+                            egui::WidgetInfo::labeled(egui::Role::Button, unlocked, label)
+                        });
+                        if x.clicked() {
+                            self.delete_route(id, name);
+                        }
+                    } else if checked && let Some(m) = self.maps.get(name) {
+                        ui.weak(format!("{}대", m.running()));
+                    }
+                })
+                .response
+                .rect;
+            let end = if end.is_positive() { end.width() } else { 0.0 };
+            // 줄 밖 여백은 패널 폭에서 줄 폭을 뺀 만큼
+            let content = name_right - rect.left() + ui.spacing().item_spacing.x + end;
+            self.routes_need = self.routes_need.max(panel_w - rect.width() + content);
         });
         if !checked {
             row.on_hover_text("체크하면 기록하고 지도를 볼 수 있습니다");
@@ -1244,45 +1234,36 @@ impl App {
         }
     }
 
-    /// 체크한 노선이 없을 때 지도 자리: 종류별 노선 카드, 누르면 체크 (D085)
+    /// 체크한 노선이 없을 때 지도 자리: 목록의 노선 카드, 누르면 체크 (D085)
     fn route_cards(&mut self, ui: &mut Ui) {
         ui.add_space(ui.available_height() * 0.12);
+        let empty = self.config.list.is_empty();
         ui.vertical_centered(|ui| {
             ui.label(RichText::new("기록할 노선을 고르세요").heading().strong());
             ui.add_space(4.0);
-            ui.label("노선을 누르면 체크되어 기록 대상이 되고 지도가 보입니다.");
+            ui.label(if empty {
+                NO_ROUTES
+            } else {
+                "노선을 누르면 체크되어 기록 대상이 되고 지도가 보입니다."
+            });
         });
         ui.add_space(16.0);
-        if self.route_list.is_empty() {
-            ui.vertical_centered(|ui| ui.weak(self.no_routes_text()));
-            return;
-        }
         let unlocked = self.ready && !self.recording();
-        let list = self.route_list.clone();
-        for (label, routes) in route_groups(&list, &self.route_types) {
-            ui.strong(label);
-            ui.horizontal_wrapped(|ui| {
-                for (id, name) in routes {
-                    let rtype = self.route_types.get(id).map_or("", String::as_str);
-                    let k = text_k(ui);
-                    let card = egui::Button::new(RichText::new(name).size(18.0 * k).strong())
-                        .min_size(egui::vec2(110.0 * k, 48.0 * k))
-                        .stroke(Stroke::new(2.0, map::route_color(rtype)));
-                    if ui.add_enabled(unlocked, card).clicked() {
-                        self.check_route(id, name, true);
-                    }
+        let list = self.config.list.clone();
+        ui.horizontal_wrapped(|ui| {
+            for (id, name) in &list {
+                let weak = ui.visuals().weak_text_color();
+                let rtype = self.route_types.get(id);
+                let color = rtype.map_or(weak, |t| map::route_color(t));
+                let k = text_k(ui);
+                let card = egui::Button::new(RichText::new(name).size(18.0 * k).strong())
+                    .min_size(egui::vec2(110.0 * k, 48.0 * k))
+                    .stroke(Stroke::new(2.0, color));
+                if ui.add_enabled(unlocked, card).clicked() {
+                    self.check_route(id, name, true);
                 }
-            });
-            ui.add_space(8.0);
-        }
-    }
-
-    fn no_routes_text(&self) -> &'static str {
-        if self.ready {
-            "노선이 없습니다."
-        } else {
-            "노선 불러오는 중..."
-        }
+            }
+        });
     }
 
     fn record_menu(&mut self, ui: &mut Ui) {
@@ -1342,12 +1323,12 @@ impl App {
         // 목록에 노선이 없으면 정할 노선이 없다: 잠근다 (DBR D090). 체크하지 않은 노선도 정한다 (D023)
         let rules = ui
             .add_enabled(
-                !self.route_list.is_empty(),
+                !self.config.list.is_empty(),
                 egui::Button::new(MENU_SETTINGS[2]),
             )
             .on_disabled_hover_text("왼쪽 노선 목록에 노선이 있어야 합니다");
         if rules.clicked() {
-            let names: Vec<String> = self.route_list.iter().map(|(_, n)| n.clone()).collect();
+            let names: Vec<String> = self.config.list.iter().map(|(_, n)| n.clone()).collect();
             self.rules_dialog = Some(RulesDialog::new(&names, &self.config.rules));
         }
         // 테마는 위 설정들과 같은 묶음 (D075)
@@ -1620,33 +1601,6 @@ pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
 
 /// 기록 표: 굵은 제목, 머리글 줄, 줄무늬 행. 글자는 가장 작은 크기 (D073)
 /// 기록 표 폭: 고른 폭, 단 지도 몫을 남기고 최소 폭은 지킨다 (D088)
-/// 노선 목록 묶음 (D085): 간선·지선·마을 … 순, 종류를 모르면 기타로 맨 뒤. 묶음 안은 노선 목록 순서
-fn route_groups<'a>(
-    list: &'a [(String, String)],
-    types: &HashMap<String, String>,
-) -> Vec<(&'static str, Vec<&'a (String, String)>)> {
-    const ORDER: [&str; 10] = ["3", "4", "2", "5", "6", "1", "8", "7", "0", "9"];
-    let rank = |id: &str| {
-        types
-            .get(id)
-            .and_then(|t| ORDER.iter().position(|o| o == t))
-            .unwrap_or(ORDER.len())
-    };
-    let mut groups: Vec<(usize, Vec<&(String, String)>)> = Vec::new();
-    for route in list {
-        let r = rank(&route.0);
-        match groups.iter_mut().find(|(g, _)| *g == r) {
-            Some((_, routes)) => routes.push(route),
-            None => groups.push((r, vec![route])),
-        }
-    }
-    groups.sort_by_key(|(r, _)| *r);
-    groups
-        .into_iter()
-        .map(|(r, routes)| (ORDER.get(r).map_or("기타", |t| map::type_label(t)), routes))
-        .collect()
-}
-
 fn records_width(wanted: f32, available: f32) -> f32 {
     wanted.min(available - CENTER_MIN).max(RECORDS_MIN)
 }
@@ -1749,7 +1703,7 @@ fn no_key_card(ui: &mut Ui) -> bool {
         ui.label(
             "서울시 버스 API 인증키(공공데이터포털)가 있어야 노선을 불러오고 기록할 수 있습니다.",
         );
-        ui.label("등록하면 노선목록을 바로 불러옵니다.");
+        ui.label("등록하면 고른 노선의 정보를 바로 불러옵니다.");
         ui.add_space(12.0);
         ui.button("인증키 입력").clicked()
     })
@@ -2288,37 +2242,6 @@ mod tests {
                 .ends_with("a_완료_v2.xlsx\n(불법: 여객자동차법 3회 · 근로기준법 2건)")
         );
         assert!(text(None).ends_with("운행 횟수와 교대를 모두 넣은 노선만 판정합니다."));
-    }
-
-    #[test]
-    fn app_routes_group_by_type() {
-        // 간선·지선·마을 순, 종류를 모르면 기타로 맨 뒤, 묶음 안은 노선 목록 순서 (D085)
-        let list: Vec<(String, String)> = [
-            ("a", "110A"),
-            ("b", "143"),
-            ("c", "1020"),
-            ("d", "성북05"),
-            ("e", "9999"),
-        ]
-        .map(|(i, n)| (i.into(), n.into()))
-        .to_vec();
-        let types: HashMap<String, String> = [("a", "4"), ("b", "3"), ("c", "4"), ("d", "2")]
-            .map(|(i, t)| (i.into(), t.into()))
-            .into();
-        let groups = route_groups(&list, &types);
-        let got: Vec<(&str, Vec<&str>)> = groups
-            .iter()
-            .map(|(label, routes)| (*label, routes.iter().map(|(_, n)| n.as_str()).collect()))
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("간선", vec!["143"]),
-                ("지선", vec!["110A", "1020"]),
-                ("마을", vec!["성북05"]),
-                ("기타", vec!["9999"]),
-            ]
-        );
     }
 
     #[test]

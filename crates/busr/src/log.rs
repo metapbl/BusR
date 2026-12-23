@@ -36,7 +36,7 @@ pub fn lines(update: &Update) -> Vec<String> {
         Update::Judge(e) => event_line(e).into_iter().collect(),
         Update::RoutesReady { selected, .. } => {
             let none = if selected.is_empty() {
-                " — 왼쪽 노선 목록에서 노선을 체크하세요."
+                " — [노선 검색]에서 노선을 고르거나 왼쪽 노선 목록에서 체크하세요."
             } else {
                 ""
             };
@@ -364,7 +364,6 @@ mod tests {
                 route: "143".into(),
             }),
             Update::RoutesReady {
-                list: Vec::new(),
                 selected: Vec::new(),
                 types: HashMap::new(),
             },
@@ -465,7 +464,9 @@ mod tests {
             &[],
             &["[경고] [143] 정류소 목록 API 실패 → 출발·도착 판정 비활성"],
             &["[경고] 143 응답 오류 → 이번 갱신 건너뜀"],
-            &["노선 초기화 완료: 0개 노선 선택됨 — 왼쪽 노선 목록에서 노선을 체크하세요."],
+            &[
+                "노선 초기화 완료: 0개 노선 선택됨 — [노선 검색]에서 노선을 고르거나 왼쪽 노선 목록에서 체크하세요.",
+            ],
         ];
         for (i, w) in want.iter().enumerate() {
             assert_eq!(all[i], *w, "{i}번째");

@@ -235,6 +235,11 @@ fn config_save_new_file_round_trip() {
         source_sheet: true,
         log_file: false,
         refresh_interval: 40,
+        list: vec![
+            ("100100100".into(), "650".into()),
+            ("100100099".into(), "6630".into()),
+            ("100100389".into(), "9401".into()),
+        ],
         selected: vec![
             ("100100100".into(), "650".into()),
             ("100100389".into(), "9401".into()),
@@ -291,4 +296,41 @@ fn config_save_keeps_unreadable_file() {
         Err(ConfigError::Syntax)
     ));
     assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+/// 노선 목록과 체크 (D014·D023): 체크를 풀어도 목록에 남고, 다시 켜면 제자리, 지우면 둘 다에서 빠진다
+#[test]
+fn config_route_list_check_and_remove() {
+    let path = temp_dir("config-list").join("Seoul_Bus_Config.ini");
+    let names = |list: &[(String, String)]| {
+        let names: Vec<&str> = list.iter().map(|(_, n)| n.as_str()).collect();
+        names.join(" ")
+    };
+    // `list`가 없는 전 파일: 체크한 노선이 목록이 된다
+    fs::write(&path, "[routes]\nselected = 1:650,2:9401,3:6630\n").unwrap();
+    let mut c = Config::load(&path);
+    assert_eq!(names(&c.list), "650 9401 6630");
+    c.check_route("1", false);
+    c.save(&path).unwrap();
+    let mut c = Config::load(&path);
+    assert_eq!(names(&c.list), "650 9401 6630");
+    assert_eq!(names(&c.selected), "9401 6630");
+    c.check_route("1", true);
+    assert_eq!(names(&c.selected), "650 9401 6630");
+    c.rules.push(("9401".into(), (5, 3)));
+    c.remove_route("2");
+    c.save(&path).unwrap();
+    let c = Config::load(&path);
+    assert_eq!(names(&c.list), "650 6630");
+    assert_eq!(names(&c.selected), "650 6630");
+    assert_eq!(c.rules.len(), 1, "운행 횟수·교대는 남는다");
+    // 손으로 고친 파일: 체크 순서는 목록을 따르고, 목록에 없는 체크 노선은 맨 뒤
+    fs::write(
+        &path,
+        "[routes]\nlist = 1:650,2:9401\nselected = 3:6630,2:9401\n",
+    )
+    .unwrap();
+    let c = Config::load(&path);
+    assert_eq!(names(&c.list), "650 9401 6630");
+    assert_eq!(names(&c.selected), "9401 6630");
 }

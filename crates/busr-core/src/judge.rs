@@ -152,12 +152,6 @@ impl Judge {
         }
     }
 
-    /// 고른 노선 (ID, 이름), 고른 순서 (화면 노선 목록).
-    #[must_use]
-    pub fn route_list(&self) -> &[(String, String)] {
-        &self.route_list
-    }
-
     /// 노선 ID → 노선 정보(RINF)의 노선 종류 코드 (없으면 "3").
     #[must_use]
     pub fn route_types(&self) -> &HashMap<String, String> {
@@ -200,11 +194,12 @@ impl Judge {
             .position(|r| order(&r.id) > order(id))
             .unwrap_or(self.routes.len());
         self.routes.insert(at, route);
-        // 검색해 더한 노선: 체크를 풀었다 다시 켜도 이 자리로 (D023)
-        if !self.route_list.iter().any(|(r, _)| r == id) {
-            self.route_list.push((id.to_owned(), name.to_owned()));
-        }
         std::mem::take(&mut self.events)
+    }
+
+    /// 노선 목록이 바뀌었다: 체크한 노선이 들어갈 자리의 기준 (busr만, D023)
+    pub fn set_route_list(&mut self, list: Vec<(String, String)>) {
+        self.route_list = list;
     }
 
     /// 체크를 푼 노선을 뺀다 (DBR 원본 【6-20-3】).
