@@ -244,12 +244,16 @@ impl Session {
     #[must_use]
     pub fn spawn(mut self, commands: Receiver<Command>) -> JoinHandle<()> {
         thread::spawn(move || {
-            loop {
-                let wait = self.poll();
-                match commands.recv_timeout(wait) {
-                    Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => break,
-                    Ok(cmd) => self.command(cmd),
-                    Err(RecvTimeoutError::Timeout) => {}
+            'run: loop {
+                let mut next = commands.recv_timeout(self.poll());
+                // 온 명령을 다 한 뒤에 예약을 본다: 한꺼번에 더한 노선 중 일부만으로 기록을 시작하지 않게 (busr만, D005)
+                loop {
+                    match next {
+                        Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => break 'run,
+                        Ok(cmd) => self.command(cmd),
+                        Err(RecvTimeoutError::Timeout) => break,
+                    }
+                    next = commands.recv_timeout(Duration::ZERO);
                 }
             }
             self.quit();

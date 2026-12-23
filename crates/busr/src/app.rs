@@ -16,7 +16,7 @@ use busr_core::config::{Config, Theme};
 use busr_core::judge::Event;
 use busr_core::record::{Done, ReanalyzeError};
 use busr_core::session::{Command, Session, Settings, Update};
-use chrono::{Local, NaiveDateTime};
+use chrono::{Local, NaiveDateTime, TimeDelta};
 use eframe::egui::{
     self, Align, CentralPanel, Color32, CornerRadius, FontData, FontDefinitions, FontFamily,
     FontId, Key, KeyboardShortcut, Layout, MenuBar, Modifiers, Panel, RichText, ScrollArea, Stroke,
@@ -171,6 +171,8 @@ pub struct App {
     routes_need: f32,
     /// 노선 준비가 끝났다 (원본 `routes_ready`)
     ready: bool,
+    /// 기록 시작을 보내고(또는 예약이 되어) 시작됐다는 답을 기다린다
+    starting: bool,
     /// 기록 중인 실시간 파일 (기록 중이 아니면 `None`)
     live: Option<PathBuf>,
     /// 노선 목록에서 고른, 지도에 보이는 노선 이름
@@ -297,7 +299,25 @@ enum Confirm {
     Quit,
 }
 
+/// 노선을 바꿀 수 없는 때 (D005): 기록 중, 시작을 보내고 답을 기다리는 중, 예약 시각 2초 전부터
+fn routes_locked(
+    recording: bool,
+    starting: bool,
+    start_at: Option<NaiveDateTime>,
+    now: NaiveDateTime,
+) -> bool {
+    recording || starting || start_at.is_some_and(|t| now + TimeDelta::seconds(2) >= t)
+}
+
 impl Confirm {
+    /// 기록을 시작하기 전에만 뜻이 있다: 띄워 둔 사이 기록이 시작되면 닫는다. 두면 [예]가 중지 예약이나 새 기록 표를 지운다
+    fn before_start(self) -> bool {
+        matches!(
+            self,
+            Self::CancelSchedule | Self::PreviousRecords | Self::ScheduleOver(_)
+        )
+    }
+
     fn text(&self) -> (&'static str, &'static str) {
         const PREVIOUS: &str = "이전 기록이 있습니다.\n기록을 새로 시작하면 화면의 이전 기록이 지워지고,\n새로운 파일에 기록됩니다.\n(저장된 엑셀 파일은 유지됩니다)";
         match self {
@@ -332,6 +352,16 @@ enum Vault {
 }
 
 impl App {
+    fn locked(&self) -> bool {
+        let now = Local::now().naive_local();
+        routes_locked(self.recording(), self.starting, self.start_at, now)
+    }
+
+    fn start(&mut self) {
+        self.starting = true;
+        self.send(Command::Start);
+    }
+
     fn recording(&self) -> bool {
         self.live.is_some()
     }
@@ -405,6 +435,7 @@ impl App {
             routes_open: true,
             routes_need: 0.0,
             ready: false,
+            starting: false,
             live: None,
             map_route: None,
             maps: HashMap::new(),
@@ -536,6 +567,7 @@ impl App {
                     }
                 }
                 Update::Started { path, .. } => {
+                    self.starting = false;
                     self.live = Some(path);
                     self.refreshed = None;
                     self.tick = Instant::now();
@@ -549,19 +581,25 @@ impl App {
                 }
                 Update::Refreshed { at, next } => self.refreshed = Some((at, next)),
                 Update::NotReady => {
+                    self.starting = false;
                     self.notice = Some("노선 정보 초기화가 완료되지 않았습니다.".into());
                 }
                 Update::NoRoutes => {
+                    self.starting = false;
                     self.notice = Some(
                         "선택된 노선이 없습니다. [노선 검색]에서 노선을 고르거나 왼쪽 노선 목록에서 체크하세요.".into(),
                     );
                 }
-                Update::StartFailed(e) => self.notice = Some(format!("엑셀 파일 생성 실패: {e}")),
+                Update::StartFailed(e) => {
+                    self.starting = false;
+                    self.notice = Some(format!("엑셀 파일 생성 실패: {e}"));
+                }
                 Update::ScheduleReached { start, applied } => {
                     if start {
                         self.start_at = None;
                         // 원본: 예약 시각에 이전 기록을 지우고 시작
                         if applied {
+                            self.starting = true;
                             self.clear_records();
                         }
                     } else {
@@ -689,6 +727,7 @@ impl App {
         self.keys = keys;
     }
 
+    #[expect(clippy::too_many_lines, reason = "창마다 한 갈래")]
     fn dialogs(&mut self, ctx: &egui::Context) {
         if let Some(dialog) = &mut self.key_dialog {
             match dialog.show(ctx) {
@@ -742,8 +781,9 @@ impl App {
             }
         }
         // 예약 시각이 되어 기록이 시작되면 닫는다: 기록 중에는 노선을 바꾸지 않는다 (D005)
-        if self.recording() {
+        if self.locked() {
             self.search_dialog = None;
+            self.confirm = self.confirm.filter(|c| !c.before_start());
         }
         if let Some(dialog) = &mut self.search_dialog {
             match dialog.show(ctx, &self.config.list, &mut self.config.favorites) {
@@ -866,7 +906,7 @@ impl App {
             }
             Confirm::PreviousRecords => {
                 self.clear_records();
-                self.send(Command::Start);
+                self.start();
             }
             Confirm::StopScheduled => {
                 self.note("[예약] 중지 예약이 취소되고 기록을 중지합니다.");
@@ -899,7 +939,7 @@ impl App {
         if self.has_records() {
             self.confirm = Some(Confirm::PreviousRecords);
         } else {
-            self.send(Command::Start);
+            self.start();
         }
     }
 
@@ -980,7 +1020,7 @@ impl App {
             return;
         }
         self.note("▶ [옵션] 실행 시 자동 기록 시작 — 자동으로 기록을 시작합니다.");
-        self.send(Command::Start);
+        self.start();
     }
 
     /// 기록 중 절전 방지 (DBR D044): 화면은 꺼져도 되고 유휴 절전만 막는다.
@@ -1074,7 +1114,7 @@ impl App {
         MenuBar::new().ui(ui, |ui| {
             ui.menu_button(MENUS[0], |ui| self.record_menu(ui));
             let search = ui
-                .add_enabled(!self.recording(), egui::Button::new(MENUS[1]))
+                .add_enabled(!self.locked(), egui::Button::new(MENUS[1]))
                 .on_disabled_hover_text("기록 중에는 노선을 바꿀 수 없습니다");
             if search.clicked() {
                 self.search_dialog = Some(SearchDialog::default());
@@ -1148,7 +1188,7 @@ impl App {
                     return;
                 }
                 // 체크 상자와 [✕]만 잠근다: 기록 중에도 지도는 바꿔 본다
-                let unlocked = self.ready && !self.recording();
+                let unlocked = self.ready && !self.locked();
                 let list = self.config.list.clone();
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     for (id, name) in &list {
@@ -1265,7 +1305,7 @@ impl App {
             });
         });
         ui.add_space(16.0);
-        let unlocked = self.ready && !self.recording();
+        let unlocked = self.ready && !self.locked();
         let list = self.config.list.clone();
         ui.horizontal_wrapped(|ui| {
             for (id, name) in &list {
@@ -2654,5 +2694,30 @@ mod tests {
         assert!(d.frame(Some(0.2)).is_some_and(|l| l.ends_with("초과 2회")));
         assert!(d.routes_ready().is_some());
         assert_eq!(d.routes_ready(), None, "노선목록 준비는 처음 한 번만");
+    }
+
+    #[test]
+    fn app_routes_lock_from_start_until_stop() {
+        let at = |s| {
+            let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+            day.and_hms_opt(10, 0, s).unwrap()
+        };
+        let locked =
+            |recording, starting, start_at| routes_locked(recording, starting, start_at, at(10));
+        assert!(!locked(false, false, None));
+        assert!(locked(true, false, None) && locked(false, true, None));
+        // 예약: 2초 전부터, 지난 뒤에도 (작업 스레드가 아직 답하지 않았다)
+        assert!(!locked(false, false, Some(at(13))));
+        assert!(locked(false, false, Some(at(12))) && locked(false, false, Some(at(5))));
+        // 기록이 시작되면 닫는 확인 창
+        let over = Confirm::ScheduleOver((at(0), None));
+        assert_eq!(
+            [Confirm::CancelSchedule, Confirm::PreviousRecords, over].map(Confirm::before_start),
+            [true; 3]
+        );
+        assert_eq!(
+            [Confirm::StopScheduled, Confirm::Stop, Confirm::Quit].map(Confirm::before_start),
+            [false; 3]
+        );
     }
 }

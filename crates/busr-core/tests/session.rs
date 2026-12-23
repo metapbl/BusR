@@ -1032,3 +1032,54 @@ fn added_routes_keep_their_place() {
     let path = start("added_delete", Some(&["C", "B"]));
     assert!(path.contains("노선C_외1_"), "{path}");
 }
+
+/// 노선 여러 개를 한꺼번에 더하는 사이 예약 시각이 되어도, 줄 선 노선을 다 더한 뒤 시작한다 (D005·D012)
+#[test]
+fn schedule_waits_for_queued_routes() {
+    let server = Server::start();
+    one_route(&server, false);
+    let dir = std::env::temp_dir().join(format!("busr_session_queue_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("임시 폴더");
+    let (tx, updates) = mpsc::channel();
+    let session = Session::new(
+        Client::new(&server.base, "KEY1", "", TIMEOUT),
+        Settings {
+            dir: dir.clone(),
+            program: String::new(),
+            interval: 25,
+            source_sheet: false,
+            rules: RouteRules::new(),
+        },
+        Box::new(|| at(10, 0)),
+        Box::new(move |u| {
+            let _ = tx.send(u);
+        }),
+    );
+    let (commands, rx) = mpsc::channel();
+    let add = |id: &str| Command::AddRoute {
+        id: id.into(),
+        name: format!("노선{id}"),
+    };
+    for cmd in [
+        Command::LoadRoutes(Vec::new()),
+        Command::ScheduleStart(Some(at(10, 0))),
+        add("A"),
+        add("B"),
+        add("C"),
+    ] {
+        commands.send(cmd).expect("명령");
+    }
+    let handle = session.spawn(rx);
+    let live = updates
+        .iter()
+        .find(|u| matches!(u, Update::Started { .. } | Update::NoRoutes))
+        .and_then(started_path);
+    commands.send(Command::Quit).expect("명령");
+    handle.join().expect("작업 스레드");
+    let live = live.expect("노선을 더하기 전에 시작함");
+    assert!(
+        live.display().to_string().contains("노선A_외2_"),
+        "{live:?}"
+    );
+}
