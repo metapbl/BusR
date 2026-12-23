@@ -1199,6 +1199,7 @@ fn new_day_releases_suspended_routes() {
         judge.step(&mut client, on(9, 23, 50)),
         [cleared(), suspended.clone()]
     );
+    assert_eq!(judge.resume_at(), Some(on(10, 4, 25)));
     server.check("23:50");
     // 다음 날 04:25까지 정지였지만 날짜가 바뀌면 원본처럼 풀고 다시 묻는다
     server.expect(closed_calls());

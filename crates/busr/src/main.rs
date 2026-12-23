@@ -51,14 +51,9 @@ fn main() -> eframe::Result {
         &title,
         options,
         Box::new(move |cc| {
-            Ok(Box::new(app::App::new(
-                cc,
-                dir,
-                config_path,
-                config,
-                fonts,
-                diag,
-            )))
+            let app = app::App::new(cc, dir, config_path, config, fonts, diag);
+            app.load_keys();
+            Ok(Box::new(app))
         }),
     )
 }
