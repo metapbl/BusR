@@ -1,10 +1,11 @@
 //! 실시간 저장·완료 전환이 파이썬판 v1.24(`fixtures/live/`, `tools/make_live_golden.py`로 생성)과 같은지(완료 파일은 한 파일, DBR D092), 잠금·덮어쓰기 처리.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use busr_core::analyze::RouteRules;
-use busr_core::record::{Recorder, SaveError};
+use busr_core::record::{ReanalyzeError, Recorder, SaveError, reanalyze};
 use busr_core::xlsx::{
     CRITERIA_SHEET, Record, RouteInfo, SOURCE_SHEET, Source, column_widths, read_done,
 };
@@ -394,6 +395,97 @@ fn record_observed_sheet_follows_business_day() {
     assert_eq!(head("누락 관찰"), "마지막으로 탐지된 정류소이름(번호)");
     assert_eq!(head("2026-12-09"), "정류소이름(번호)");
     assert!(!rec.unsaved());
+}
+
+#[test]
+fn reanalyze_writes_new_v2_file_and_keeps_original() {
+    // 기록 파일 다시 분석 (DBR D105): 원래 파일은 그대로, 같은 노선 태그와 마지막 영업일 이름의 `_완료_v2`(있으면 `_v2_1`)
+    let dir = temp_dir("record-reanalyze");
+    let mut rec = Recorder::new(&dir, "간선_650_외1", at("2026-12-09 03:30:00"), None);
+    for r in RECORDS {
+        rec.push(record(r));
+    }
+    rec.push_observed(record([
+        "2026-12-09 03:20:00",
+        "종점도착 누락",
+        "C (01003) · 3번째 정류소",
+        "650",
+        "서울74사9003",
+    ]));
+    rec.save(at("2026-12-09 03:30:00")).unwrap();
+    let src = rec.live_path();
+    let before = fs::read(src).unwrap();
+    let rules = RouteRules::from([("650".into(), (5, 3))]);
+    let info = HashMap::from([(
+        "650".to_owned(),
+        RouteInfo {
+            stops: 97,
+            ..RouteInfo::default()
+        },
+    )]);
+    let done = reanalyze(src, &rules, &info, Some(source())).unwrap();
+    assert_eq!(
+        done.path,
+        dir.join("운행기록_간선_650_외1_20261209_완료_v2.xlsx")
+    );
+    assert_eq!(done.analysis.unwrap(), Some((0, 0)));
+    assert_eq!(fs::read(src).unwrap(), before, "원래 파일 그대로");
+    assert_eq!(
+        names(&done.path),
+        [
+            "650",
+            "9401",
+            "2026-12-08 전체데이터(시간순)",
+            "2026-12-09 전체데이터(시간순)",
+            "누락 관찰",
+            CRITERIA_SHEET,
+            SOURCE_SHEET
+        ]
+    );
+    let all = sheets(&done.path);
+    let tab = &all[0].1;
+    assert_eq!(tab[2][2], "97개");
+    assert!(
+        tab.iter()
+            .flatten()
+            .any(|c| c == "C (01003) · 3번째 정류소"),
+        "누락 관찰로 도착을 채운다"
+    );
+    // 다시 만든 파일도 다시 분석할 수 있고, 앞의 것을 덮어쓰지 않는다
+    let first = fs::read(&done.path).unwrap();
+    let again = reanalyze(&done.path, &RouteRules::new(), &HashMap::new(), None).unwrap();
+    assert_eq!(
+        again.path,
+        dir.join("운행기록_간선_650_외1_20261209_완료_v2_1.xlsx")
+    );
+    assert_eq!(again.analysis.unwrap(), None);
+    assert_eq!(fs::read(&done.path).unwrap(), first);
+    assert_eq!(read_done(&again.path).unwrap().0, RECORDS.map(record));
+}
+
+#[test]
+fn reanalyze_failure_leaves_no_file() {
+    let dir = temp_dir("record-reanalyze-fail");
+    let bad = dir.join("운행기록_간선_650_20261209_완료.xlsx");
+    fs::write(&bad, b"not xlsx").unwrap();
+    let run = |src: &Path| reanalyze(src, &RouteRules::new(), &HashMap::new(), None).unwrap_err();
+    assert!(matches!(run(&bad), ReanalyzeError::Read(_)));
+    // 기록이 한 줄도 없는 실시간 파일
+    let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 10:00:00"), None);
+    rec.save(at("2026-12-09 10:00:00")).unwrap();
+    assert!(matches!(run(rec.live_path()), ReanalyzeError::Analyze(_)));
+    // 쓰기 실패: 임시 이름 자리를 폴더로 막는다
+    rec.push(record(RECORDS[3]));
+    rec.save(at("2026-12-09 10:00:00")).unwrap();
+    let blocked = dir.join("~저장중_운행기록_간선_650_20261209_완료_v2.xlsx");
+    fs::create_dir(&blocked).unwrap();
+    assert!(matches!(run(rec.live_path()), ReanalyzeError::Save(_)));
+    fs::remove_dir(&blocked).unwrap();
+    assert_eq!(
+        fs::read_dir(&dir).unwrap().count(),
+        2,
+        "새 파일이 남지 않음"
+    );
 }
 
 #[test]

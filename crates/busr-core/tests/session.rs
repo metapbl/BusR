@@ -731,3 +731,33 @@ fn rules_and_route_info_reach_the_done_file() {
     assert_eq!(cell(2, 3).as_deref(), Some("A (01001)"));
     assert_eq!(cell(2, 5).as_deref(), Some("C (01003)"));
 }
+
+#[test]
+fn record_files_are_listed_and_reanalyzed_while_recording() {
+    let server = Server::start();
+    one_route(&server, true);
+    let mut rig = Rig::new(&server, "reanalyze");
+    let live = rig.start();
+    rig.session.poll(); // 서울1 운행시작
+    rig.take();
+    rig.session.command(Command::RecordFiles);
+    let files = rig.take();
+    assert!(matches!(&files[..], [Update::RecordFiles(f)] if *f == [live.clone()]));
+    rig.session.command(Command::Reanalyze(live.clone()));
+    let mut updates = rig.take();
+    let Some(Update::Reanalyzed { src, result }) = updates.pop() else {
+        panic!("{updates:?}");
+    };
+    assert_eq!(src, live);
+    let done = result.expect("다시 분석");
+    assert!(
+        done.path
+            .ends_with("운행기록_간선_가_20261209_완료_v2.xlsx")
+    );
+    assert_eq!(rows(&done.path), 1);
+    let mut wb: Xlsx<_> = open_workbook(&done.path).expect("v2 파일");
+    let tab = wb.worksheet_range("가").expect("노선 탭");
+    let stops = tab.get_value((2, 2)).map(ToString::to_string);
+    assert_eq!(stops.as_deref(), Some("3개"), "지금 노선 정보");
+    assert_eq!(rows(&live), 1, "기록은 이어진다");
+}

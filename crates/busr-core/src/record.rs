@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use chrono::{NaiveDate, NaiveDateTime};
 
 use crate::analyze::{Analysis, AnalyzeError, Form, RouteRules, analyze};
-use crate::day::{business_day, business_day_of, claim, done_stem, live_stem};
-use crate::xlsx::{Record, RouteInfo, Source, write_live};
+use crate::day::{business_day, business_day_of, claim, done_stem, live_stem, tag_of, v2_stem};
+use crate::xlsx::{ReadError, Record, RouteInfo, Source, read_done, read_observed, write_live};
 
 #[derive(Debug)]
 pub enum SaveError {
@@ -49,6 +49,74 @@ pub struct Done {
     pub path: PathBuf,
     /// 노선 분석 탭의 불법 횟수 ([`Analysis::counts`]). 분석이 실패하면 원자료 탭만 썼다
     pub analysis: Result<Option<(usize, usize)>, AnalyzeError>,
+}
+
+/// 기록 파일 다시 분석이 실패한 까닭 (DBR D105)
+#[derive(Debug)]
+pub enum ReanalyzeError {
+    Read(ReadError),
+    Analyze(AnalyzeError),
+    Save(SaveError),
+}
+
+impl fmt::Display for ReanalyzeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(e) => write!(f, "기록 파일을 읽지 못했습니다: {e}"),
+            Self::Analyze(e) => write!(f, "{e}"),
+            Self::Save(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ReanalyzeError {}
+
+/// 기록 파일(`_완료`·실시간)을 지금 모양(바퀴당 한 행, DBR D103·DBR D104)으로 다시 분석해 같은 폴더에 새 `_완료_v2`를 쓴다 (DBR D105).
+/// 이름의 노선 태그는 `src`의 것을 따른다.
+/// 원래 파일은 읽기만 한다. `info`: 노선 정보 줄 값, `source`: 출처 시트.
+///
+/// # Errors
+/// 읽기·분석·쓰기 실패. 실패하면 새 파일을 남기지 않는다.
+pub fn reanalyze<S: std::hash::BuildHasher>(
+    src: &Path,
+    rules: &RouteRules,
+    info: &HashMap<String, RouteInfo, S>,
+    source: Option<Source>,
+) -> Result<Done, ReanalyzeError> {
+    let (records, _) = read_done(src).map_err(ReanalyzeError::Read)?;
+    let observed = read_observed(src).map_err(ReanalyzeError::Read)?;
+    let mut analysis =
+        analyze(records.clone(), &observed, rules).map_err(ReanalyzeError::Analyze)?;
+    analysis.form = Form::Trips;
+    for s in &mut analysis.sheets {
+        s.info = info.get(&s.name).cloned();
+    }
+    let dir = src.parent().unwrap_or(Path::new("."));
+    let tag = tag_of(src);
+    let path = claim(dir, &v2_stem(tag, analysis.days.1)).map_err(|e| {
+        ReanalyzeError::Save(SaveError::Write(rust_xlsxwriter::XlsxError::IoError(e)))
+    })?;
+    let now = analysis.days.1.and_time(chrono::NaiveTime::MIN);
+    let rec = Recorder::new(dir, tag, now, source);
+    let refs: Vec<&Record> = records.iter().collect();
+    let obs: Vec<&Record> = observed.iter().collect();
+    rec.write(
+        &refs,
+        &obs,
+        Some(&analysis),
+        " 전체데이터(시간순)",
+        now,
+        &path,
+    )
+    .map_err(|e| {
+        // 차지만 하고 못 쓴 빈 파일
+        let _ = fs::remove_file(&path);
+        ReanalyzeError::Save(e)
+    })?;
+    Ok(Done {
+        path,
+        analysis: Ok(analysis.counts()),
+    })
 }
 
 /// 기록과 실시간 파일. 기록은 저장에 실패해도 메모리에 남아 다음 저장 때 함께 쓴다 (DBR D047).

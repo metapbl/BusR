@@ -14,6 +14,13 @@ use chrono::NaiveTime;
 /// 원본 `setMaximumBlockCount(3000)`
 pub const MAX_LINES: usize = 3000;
 
+/// 불법 횟수 (여객자동차법 바퀴, 근로기준법 근무)를 괄호로 (DBR D124). 판정한 노선이 없으면 빈 글자 (D021)
+fn illegal_text(count: Option<(usize, usize)>) -> String {
+    count.map_or_else(String::new, |(trips, shifts)| {
+        format!(" (불법: 여객자동차법 {trips}회 · 근로기준법 {shifts}건)")
+    })
+}
+
 /// 알림 하나의 로그 줄들 (시각 없이). 확인 창으로 알리는 알림(`NotReady` 등)과 로그가 없는 알림은 빈 목록.
 /// `Skipped`의 반복 줄이기는 [`Log::update`]가 한다.
 #[must_use]
@@ -43,10 +50,7 @@ pub fn lines(update: &Update) -> Vec<String> {
         } => vec![
             format!("[파일] 완료 전환: {}", file_name(done)),
             match analysis {
-                Ok(None) => "[분석] 노선 분석 탭 추가".to_owned(),
-                Ok(Some((trips, shifts))) => format!(
-                    "[분석] 노선 분석 탭 추가 (불법: 여객자동차법 {trips}회 · 근로기준법 {shifts}건)"
-                ),
+                Ok(count) => format!("[분석] 노선 분석 탭 추가{}", illegal_text(*count)),
                 Err(e) => format!("[경고] 분석 실패: {e} → 완료 파일에는 원자료만 남습니다."),
             },
             format!("[파일] 실시간 기록파일 변경: {}", file_name(live)),
@@ -70,6 +74,15 @@ pub fn lines(update: &Update) -> Vec<String> {
             }
             .into(),
         ],
+        Update::Reanalyzed { src, result } => vec![match result {
+            Ok(done) => format!(
+                "[분석] 다시 분석: {} → {}{}",
+                file_name(src),
+                file_name(&done.path),
+                illegal_text(done.analysis.as_ref().ok().copied().flatten())
+            ),
+            Err(e) => format!("[경고] 다시 분석 실패: {}: {e}", file_name(src)),
+        }],
         // 원본은 확인 창 (화면이 띄운다), 중지 줄은 중지를 누른 화면이 쓴다
         // 인증키 확인 결과·API 현황은 창이, 갱신 시각은 상태 줄이 보인다
         Update::NotReady
@@ -78,6 +91,7 @@ pub fn lines(update: &Update) -> Vec<String> {
         | Update::Stopped
         | Update::KeysChecked { .. }
         | Update::ApiStats { .. }
+        | Update::RecordFiles(_)
         | Update::Refreshed { .. } => Vec::new(),
     }
 }
@@ -185,8 +199,8 @@ mod tests {
 
     use busr_core::analyze::{RouteRules, analyze};
     use busr_core::judge::Route;
-    use busr_core::record::Recorder;
-    use busr_core::xlsx::Record;
+    use busr_core::record::{Done, ReanalyzeError, Recorder};
+    use busr_core::xlsx::{ReadError, Record};
     use chrono::NaiveDate;
 
     use super::*;
@@ -273,6 +287,17 @@ mod tests {
                 analysis: Err(analyze_error),
             },
             Update::ConfigFailed(busr_core::config::ConfigError::Syntax),
+            Update::Reanalyzed {
+                src: PathBuf::from("a_완료.xlsx"),
+                result: Ok(Done {
+                    path: PathBuf::from("a_완료_v2.xlsx"),
+                    analysis: Ok(None),
+                }),
+            },
+            Update::Reanalyzed {
+                src: PathBuf::from("b.xlsx"),
+                result: Err(ReanalyzeError::Read(ReadError::NoDataSheet)),
+            },
             Update::Woke { minutes: 40 },
             Update::ApiStats {
                 today: [1, 2, 3, 4, 5],
@@ -365,9 +390,15 @@ mod tests {
             all[20],
             ["[경고] 설정 파일 형식이 잘못되어 저장하지 않았습니다"]
         );
-        assert_eq!(all[21], ["PC 절전으로 40분 기록 공백"]);
+        assert_eq!(all[21], ["[분석] 다시 분석: a_완료.xlsx → a_완료_v2.xlsx"]);
+        assert!(
+            all[22][0].starts_with("[경고] 다시 분석 실패: b.xlsx: 기록 파일을 읽지 못했습니다: "),
+            "{:?}",
+            all[22]
+        );
+        assert_eq!(all[23], ["PC 절전으로 40분 기록 공백"]);
         assert_eq!(
-            all[22..].concat(),
+            all[24..].concat(),
             [
                 "[예약] 예약 시각이 되었습니다. 기록을 시작합니다.",
                 "[예약] 예약 시각이 되었으나 이미 기록 중이므로 시작 예약을 해제합니다.",

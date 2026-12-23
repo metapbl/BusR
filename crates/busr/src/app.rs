@@ -557,6 +557,8 @@ impl App {
                 | Update::CompleteFailed(_)
                 | Update::Woke { .. }
                 | Update::ConfigFailed(_)
+                | Update::RecordFiles(_)
+                | Update::Reanalyzed { .. }
                 | Update::KeysChecked { .. } => {}
             }
         }

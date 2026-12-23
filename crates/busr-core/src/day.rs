@@ -56,6 +56,52 @@ pub fn done_stem(tag: &str, day: NaiveDate) -> String {
     format!("{PREFIX}{tag}_{}_완료", day.format("%Y%m%d"))
 }
 
+/// 다시 분석한 완료 파일 이름(확장자 없이): `운행기록_{태그}_YYYYMMDD_완료_v2` (DBR D105).
+#[must_use]
+pub fn v2_stem(tag: &str, day: NaiveDate) -> String {
+    format!("{}_v2", done_stem(tag, day))
+}
+
+/// 기록 파일 이름을 (노선 태그, 날짜부터 끝까지)로 나눈다: `운행기록_간선_650_외2_20261209_완료` → (`간선_650_외2`, `20261209_완료`).
+/// 이름을 바꾼 파일이면 `None`.
+fn split_stem(path: &Path) -> Option<(&str, &str)> {
+    let rest = path.file_stem()?.to_str()?.strip_prefix(PREFIX)?;
+    let (at, _) = rest.match_indices('_').find(|(i, _)| {
+        let day = rest[i + 1..].split('_').next().unwrap_or_default();
+        day.len() == 8 && day.bytes().all(|b| b.is_ascii_digit())
+    })?;
+    Some((&rest[..at], &rest[at + 1..]))
+}
+
+/// 기록 파일 이름의 노선 태그. 이름을 바꿔 알 수 없으면 "노선" ([`file_tag`]의 노선 없음과 같다).
+#[must_use]
+pub fn tag_of(path: &Path) -> &str {
+    split_stem(path).map_or("노선", |(tag, _)| tag)
+}
+
+/// `dir`의 기록 파일(`운행기록_….xlsx`, 임시 이름 빼고), 노선에 상관없이 날짜가 새 것부터 (DBR D105).
+/// 날짜를 모르는 이름은 맨 뒤. 폴더를 못 읽으면 빈 목록.
+#[must_use]
+pub fn record_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(PREFIX))
+        })
+        .collect();
+    files.sort_by(|a, b| {
+        let day = |p| split_stem(p).map(|(_, day)| day);
+        day(b).cmp(&day(a)).then_with(|| a.cmp(b))
+    });
+    files
+}
+
 /// `{stem}.xlsx`, 있으면 `{stem}_1.xlsx`, `{stem}_2.xlsx` … 중 처음 비어 있는 이름을 빈 파일로 만들어 차지한다.
 /// 만들기(`create_new`)는 한 번에 되므로, 같은 폴더에서 여러 창이 같은 이름을 골라도 한 이름은 한 창만 갖는다
 /// (기존 파일을 덮어쓰지 않는다, DBR D014, D005).
@@ -125,6 +171,58 @@ mod tests {
             live_stem("간선_650_외2", dt("2026-12-09 07:05:09")),
             "운행기록_간선_650_외2_20261209_070509"
         );
+    }
+
+    #[test]
+    fn day_tag_is_read_back_from_file_name() {
+        let day = d("2026-12-09");
+        for tag in ["간선_650", "간선_650_외2", "지선_6630", "노선"] {
+            for stem in [
+                live_stem(tag, dt("2026-12-09 07:05:09")),
+                done_stem(tag, day),
+                v2_stem(tag, day),
+                format!("{}_1", v2_stem(tag, day)),
+            ] {
+                assert_eq!(tag_of(Path::new(&format!("x/{stem}.xlsx"))), tag, "{stem}");
+            }
+        }
+        for name in [
+            "운행기록_내 파일.xlsx",
+            "20261209.xlsx",
+            "운행기록_20261209.xlsx",
+        ] {
+            assert_eq!(tag_of(Path::new(name)), "노선", "{name}");
+        }
+    }
+
+    #[test]
+    fn day_record_files_are_newest_day_first() {
+        let dir = std::env::temp_dir().join(format!("busr-day-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let want = [
+            "운행기록_지선_6630_20261210_090000.xlsx",
+            "운행기록_간선_650_20261209_완료_v2.xlsx",
+            "운행기록_간선_650_20261209_완료.XLSX",
+            "운행기록_광역_9401_20261209_완료.xlsx",
+            "운행기록_광역_9401_20261208_완료.xlsx",
+            "운행기록_내 파일.xlsx",
+        ];
+        let other = [
+            "~저장중_운행기록_간선_650_20261209_완료.xlsx",
+            "운행기록_20261209_로그.txt",
+            "메모.xlsx",
+        ];
+        for name in want.iter().chain(&other) {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        let names: Vec<_> = record_files(&dir)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, want);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(record_files(&dir).is_empty(), "없는 폴더");
     }
 
     #[test]
