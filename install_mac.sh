@@ -17,6 +17,7 @@ DEST="${HOME}/서울시내버스 운행기록"
 APP="${DEST}/서울시내버스 운행기록.app"
 EXE="Seoul_Bus_Drive_Recorder"
 NEW="${DEST}/.설치중.app"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 WORK=""
 
 say() { printf '\n▶ %s\n' "$1"; }
@@ -97,7 +98,9 @@ replace_app() {
         return 1
     fi
     rm -rf "${old}" "${DEST}/licenses"
-    cp -R licenses "${DEST}/licenses"
+    cp -R licenses "${DEST}/licenses" || return 1
+    # 앱을 바꾼 뒤 Finder에서만 "열 수 없습니다"가 나온 적이 있어 새 앱을 다시 등록한다. 안 되어도 설치는 된 것이다
+    "${LSREGISTER}" -f "${APP}" || true
 }
 
 main() {
@@ -137,6 +140,7 @@ main() {
 
     say "설치가 끝났습니다. 홈 폴더의 \"서울시내버스 운행기록\"에 있습니다."
     echo "  기록 엑셀과 로그도 이 폴더에 생깁니다."
+    echo "  더블클릭으로 열리지 않으면 터미널에 killall Finder 를 넣고 다시 열어 보세요."
     open "${APP}" || echo "  앱을 열지 못했습니다. 폴더에서 직접 열어 주세요."
 }
 
