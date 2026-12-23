@@ -51,6 +51,8 @@ pub struct Config {
     pub selected: Vec<(String, String)>,
     /// `[route_rules]` — 노선명별 (하루 운행 횟수, 교대 회차), 0은 없음. 목록에서 뺀 노선 것도 남긴다 (D023)
     pub rules: Vec<(String, (usize, usize))>,
+    /// 이번 실행에서 횟수·교대를 고친 노선명. 다른 창이 넣은 값을 옛것으로 덮지 않게 이 노선만 쓴다 (D005)
+    pub rules_changed: Vec<String>,
     /// `[options] theme` (DBR D061)
     pub theme: Theme,
     /// `[favorites] data` — 즐겨찾기 항목(`route_id`·`name`·`type` 등 원본 검색 결과 칸, 모르는 칸도 그대로)
@@ -69,6 +71,7 @@ impl Default for Config {
             list: Vec::new(),
             selected: Vec::new(),
             rules: Vec::new(),
+            rules_changed: Vec::new(),
             theme: Theme::System,
             favorites: Vec::new(),
             favorites_changed: false,
@@ -176,12 +179,11 @@ impl Config {
             let items: Vec<String> = list.iter().map(|(i, n)| format!("{i}:{n}")).collect();
             doc.set("routes", key, items.join(","));
         }
-        if !self.rules.is_empty() || doc.section("route_rules").is_some() {
-            *doc.section_mut("route_rules") = self
-                .rules
-                .iter()
-                .map(|(name, (t, s))| (name.clone(), format!("{t},{s}")))
-                .collect();
+        for name in &self.rules_changed {
+            match self.rules.iter().find(|(n, _)| n == name) {
+                Some((_, (t, s))) => doc.set("route_rules", name, format!("{t},{s}")),
+                None => doc.section_mut("route_rules").retain(|(n, _)| n != name),
+            }
         }
         // 바뀌었을 때만 쓴다: 그대로면 파이썬판이 쓴 글자를 두고, 없거나 깨졌는데 비어 있으면 원래 글자를 지우지 않는다(원본은 빈 목록으로 덮음)
         let old = favorites(&doc);

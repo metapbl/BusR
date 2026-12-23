@@ -954,7 +954,15 @@ impl App {
 
     /// [운행 횟수 · 교대 설정] 저장 (DBR 원본 【6-20-4】)
     fn save_rules(&mut self, rows: Vec<(String, usize, usize)>) {
+        let old = self.config.rules.clone();
+        let names: Vec<String> = rows.iter().map(|(n, ..)| n.clone()).collect();
         put_rules(&mut self.config.rules, rows);
+        let changed = |n: &String| {
+            let rule = |rules: &[(String, _)]| rules.iter().find(|(r, _)| r == n).cloned();
+            rule(&old) != rule(&self.config.rules)
+        };
+        let changed: Vec<String> = names.into_iter().filter(changed).collect();
+        self.config.rules_changed.extend(changed);
         self.send(Command::SetRules(
             self.config.rules.iter().cloned().collect(),
         ));

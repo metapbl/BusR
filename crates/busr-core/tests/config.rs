@@ -250,9 +250,11 @@ fn config_save_new_file_round_trip() {
         ],
         favorites_changed: true,
         rules: vec![("N13상계".into(), (4, 2)), ("9401".into(), (5, 0))],
+        rules_changed: vec!["N13상계".into(), "9401".into()],
     };
     c.save(&path).unwrap();
     c.favorites_changed = false;
+    c.rules_changed.clear();
     assert_eq!(Config::load(&path), c);
     let text = fs::read_to_string(&path).unwrap();
     assert!(!text.contains("[keys]"), "[keys]를 새로 만들지 않음");
@@ -277,12 +279,34 @@ fn config_rules_keep_good_lines_and_removed_routes() {
     c.save(&path).unwrap();
     assert_eq!(Config::load(&path).rules, want);
     c.rules.clear();
+    c.rules_changed = vec!["650".into(), "143".into(), "6630".into()];
     c.save(&path).unwrap();
     assert_eq!(Config::load(&path).rules, []);
     // 넣은 적이 없으면 섹션도 만들지 않는다
     fs::remove_file(&path).unwrap();
     Config::default().save(&path).unwrap();
     assert!(!fs::read_to_string(&path).unwrap().contains("route_rules"));
+}
+
+/// 창 둘이 한 ini를 쓸 때(D005): 저장은 그 창에서 고친 노선의 횟수·교대만 바꾼다
+#[test]
+fn config_save_keeps_rules_of_other_window() {
+    let path = temp_dir("config-rules-two").join("Seoul_Bus_Config.ini");
+    fs::write(&path, "[route_rules]\n650 = 5,3\n143 = 4,2\n").unwrap();
+    let (mut a, mut b) = (Config::load(&path), Config::load(&path));
+    b.rules[0].1 = (6, 3);
+    b.rules.push(("9401".into(), (5, 2)));
+    b.rules_changed = vec!["650".into(), "9401".into()];
+    b.save(&path).unwrap();
+    // 고친 것 없이 저장, 이어서 143을 지우고 저장
+    a.theme = Theme::Dark;
+    a.save(&path).unwrap();
+    assert_eq!(Config::load(&path).rules, b.rules);
+    a.rules.retain(|(n, _)| n != "143");
+    a.rules_changed = vec!["143".into()];
+    a.save(&path).unwrap();
+    let want = [("650".to_owned(), (6, 3)), ("9401".to_owned(), (5, 2))];
+    assert_eq!(Config::load(&path).rules, want);
 }
 
 #[test]
@@ -318,6 +342,7 @@ fn config_route_list_check_and_remove() {
     c.check_route("1", true);
     assert_eq!(names(&c.selected), "650 9401 6630");
     c.rules.push(("9401".into(), (5, 3)));
+    c.rules_changed.push("9401".into());
     c.remove_route("2");
     c.save(&path).unwrap();
     let c = Config::load(&path);
