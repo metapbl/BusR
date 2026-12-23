@@ -153,6 +153,8 @@ pub struct App {
     route_types: HashMap<String, String>,
     /// 노선 목록 패널이 펼쳐져 있다
     routes_open: bool,
+    /// 이름과 운행 대수가 다 들어가는 노선 목록 폭. 그릴 때마다 다시 재어 다음 그림에 쓴다 (DBR D100)
+    routes_need: f32,
     /// 노선 준비가 끝났다 (원본 `routes_ready`)
     ready: bool,
     /// 기록 중인 실시간 파일 (기록 중이 아니면 `None`)
@@ -174,6 +176,8 @@ pub struct App {
     /// OS 보관소에 키가 있다 ([삭제]를 보인다)
     stored: bool,
     key_dialog: Option<KeyDialog>,
+    /// 시작 때 인증키를 읽는 중 (DBR D120)
+    loading_keys: bool,
     /// 보관소 조작 스레드의 결과
     vault: (Sender<Vault>, Receiver<Vault>),
     /// 확인만 있는 안내창 (D046, 원본 경고 팝업)
@@ -295,6 +299,11 @@ impl Confirm {
 
 /// OS 보관소 조작 결과
 enum Vault {
+    /// 시작 때 읽기. 실패하면 키 없이 시작하고 안내한다 (D046)
+    Loaded {
+        keys: Keys,
+        notice: Option<&'static str>,
+    },
     Saved {
         keys: Keys,
         limited: bool,
@@ -318,7 +327,6 @@ impl App {
         config_path: PathBuf,
         config: Config,
         fonts: Option<FontDefinitions>,
-        (keys, notice): (Keys, Option<&'static str>),
         diag: Option<Diag>,
     ) -> Self {
         let ctx = cc.egui_ctx.clone();
@@ -348,7 +356,7 @@ impl App {
         let (tx, updates) = mpsc::channel();
         let repaint = ctx.clone();
         let session = Session::new(
-            Client::new(BASE_URL, &keys.main, &keys.back, TIMEOUT),
+            Client::new(BASE_URL, "", "", TIMEOUT),
             Settings {
                 dir,
                 program: format!("Seoul_Bus_Drive_Recorder v{}", env!("CARGO_PKG_VERSION")),
@@ -365,17 +373,7 @@ impl App {
         );
         let (commands, rx) = mpsc::channel();
         let worker = Some(session.spawn(rx));
-        // 키가 없으면 조회하지 않는다: 노선마다 실패 경고만 쌓인다. 키를 넣으면 그때 조회 (D087)
-        if keys.main.is_empty() {
-            log.push(
-                Local::now().time(),
-                "인증키가 없습니다. [설정] → [인증키 입력]에서 등록하세요.",
-            );
-        } else {
-            log.push(Local::now().time(), "노선 불러오는 중...");
-            let _ = commands.send(Command::LoadRoutes(config.selected.clone()));
-        }
-        Self {
+        let app = Self {
             ctx,
             config_path,
             config,
@@ -387,6 +385,7 @@ impl App {
             route_list: Vec::new(),
             route_types: HashMap::new(),
             routes_open: true,
+            routes_need: 0.0,
             ready: false,
             live: None,
             map_route: None,
@@ -396,11 +395,12 @@ impl App {
             tick: Instant::now(),
             departs: Vec::new(),
             arrives: Vec::new(),
-            stored: !keys.main.is_empty(),
-            keys,
+            stored: false,
+            keys: Keys::default(),
+            loading_keys: true,
             key_dialog: None,
             vault: mpsc::channel(),
-            notice: notice.map(str::to_owned),
+            notice: None,
             interval_dialog: None,
             schedule_dialog: None,
             confirm: None,
@@ -416,7 +416,19 @@ impl App {
             licenses,
             adding: None,
             diag,
-        }
+        };
+        // 창을 띄운 뒤에 읽는다: macOS는 새 판에 키체인 암호를 묻고 답할 때까지 멈춘다 (DBR D120)
+        app.in_background(|| {
+            let (keys, notice) = keys::load(&keys::Os);
+            Vault::Loaded { keys, notice }
+        });
+        app
+    }
+
+    fn load_routes(&mut self) {
+        self.ready = false;
+        self.note("노선 불러오는 중...");
+        self.send(Command::LoadRoutes(self.config.selected.clone()));
     }
 
     fn send(&self, cmd: Command) {
@@ -600,6 +612,18 @@ impl App {
     fn handle_vault(&mut self) {
         while let Ok(done) = self.vault.1.try_recv() {
             match done {
+                Vault::Loaded { keys, notice } => {
+                    self.loading_keys = false;
+                    self.stored = !keys.main.is_empty();
+                    self.notice = notice.map(str::to_owned);
+                    self.use_keys(keys);
+                    // 키가 없으면 조회하지 않는다: 노선마다 실패 경고만 쌓인다. 키를 넣으면 그때 조회 (D087)
+                    if self.has_key() {
+                        self.load_routes();
+                    } else {
+                        self.note("인증키가 없습니다. [설정] → [인증키 입력]에서 등록하세요.");
+                    }
+                }
                 Vault::Saved {
                     keys,
                     limited,
@@ -617,9 +641,7 @@ impl App {
                     self.note(&format!("인증키 등록 완료 (메인: 설정됨, 보조: {back})"));
                     // 새 키로 노선을 다시 조회 (기록 중이 아닐 때만, 원본 【6-18】)
                     if !self.recording() {
-                        self.ready = false;
-                        self.note("노선 불러오는 중...");
-                        self.send(Command::LoadRoutes(self.config.selected.clone()));
+                        self.load_routes();
                     }
                     if limited {
                         self.note("[경고] 일부 키가 한도초과 상태입니다 (유효)");
@@ -965,9 +987,12 @@ impl App {
                 });
             return;
         }
+        // 기본 폭, 이름과 운행 대수가 안 들어가면 그만큼 넓힌다 (DBR D100)
+        let w = (ROUTES_W * text_k(ui)).max(self.routes_need);
+        self.routes_need = 0.0;
         Panel::left("routes")
             .resizable(false)
-            .exact_size(ROUTES_W * text_k(ui))
+            .exact_size(w)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong("노선 목록");
@@ -996,16 +1021,19 @@ impl App {
                         ui.add_space(4.0);
                         ui.weak(label);
                         for (id, name) in routes {
-                            self.route_row(ui, id, name, unlocked);
+                            self.route_row(ui, id, name, unlocked, w);
                         }
                     }
                 });
             });
+        if self.routes_need > w {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// 노선 한 줄 (D085·D089): 체크한 노선은 속찬 점·굵은 이름, 안 한 노선은 빈 점·흐린 이름,
     /// 지금 지도로 보는 노선은 줄 전체 배경. 체크 상자·점·이름은 줄 가운데에 맞춘다
-    fn route_row(&mut self, ui: &mut Ui, id: &str, name: &str, unlocked: bool) {
+    fn route_row(&mut self, ui: &mut Ui, id: &str, name: &str, unlocked: bool, panel_w: f32) {
         let checked = self.config.selected.iter().any(|(i, _)| i == id);
         let on = checked && self.map_route.as_deref() == Some(name);
         let h = ui.spacing().interact_size.y;
@@ -1016,6 +1044,9 @@ impl App {
             ui.scope_id().with(("route_row", id)),
             egui::Sense::click(),
         );
+        row.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, checked, format!("{name} 지도 보기"))
+        });
         let fill = if on {
             ui.visuals().selection.bg_fill
         } else if checked && row.hovered() {
@@ -1028,6 +1059,10 @@ impl App {
         let weak = ui.visuals().weak_text_color();
         ui.allocate_ui_with_layout(rect.size(), Layout::left_to_right(Align::Center), |ui| {
             let check = ui.add_enabled_ui(unlocked, |ui| tick(ui, checked, "", false));
+            // 화면 읽기: 이름은 옆에 따로 그리므로 여기서 알린다 (DBR D108)
+            check.inner.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::CheckBox, unlocked, checked, name)
+            });
             if check.inner.clicked() {
                 self.check_route(id, name, !checked);
             }
@@ -1047,14 +1082,24 @@ impl App {
             } else {
                 RichText::new(name).color(weak)
             };
-            ui.add(egui::Label::new(label).selectable(false));
+            let name_right = ui
+                .add(egui::Label::new(label).selectable(false))
+                .rect
+                .right();
             if self.recording()
                 && checked
                 && let Some(m) = self.maps.get(name)
             {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.weak(format!("{}대", m.running()));
-                });
+                let count = ui
+                    .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.weak(format!("{}대", m.running()))
+                    })
+                    .inner
+                    .rect;
+                // 줄 밖 여백은 패널 폭에서 줄 폭을 뺀 만큼
+                let content =
+                    name_right - rect.left() + ui.spacing().item_spacing.x + count.width();
+                self.routes_need = self.routes_need.max(panel_w - rect.width() + content);
             }
         });
         if !checked {
@@ -1143,7 +1188,10 @@ impl App {
     }
 
     fn settings_menu(&mut self, ui: &mut Ui) {
-        if ui.button(MENU_SETTINGS[0]).clicked() {
+        if ui
+            .add_enabled(!self.loading_keys, egui::Button::new(MENU_SETTINGS[0]))
+            .clicked()
+        {
             // 기록 중에는 [삭제]를 숨긴다 (기록하던 키를 없애지 않으려고)
             let can_delete = self.stored && !self.recording();
             self.key_dialog = Some(KeyDialog::new(&self.keys, can_delete));
@@ -1462,10 +1510,14 @@ fn log_max_height(ui: &Ui) -> f32 {
 /// 로그 줄. 다른 화면과 같은 글꼴, 마지막 줄이 창 아래 가장자리에 붙지 않게 아래 여백 (D091).
 fn log_lines(ui: &mut Ui, lines: &[&str]) {
     let row = ui.text_style_height(&TextStyle::Small);
+    // 온전한 줄만 들어가는 높이: 맨 아래에 맞추면 남는 높이만큼 첫 줄이 잘려 보인다
+    let gap = ui.spacing().item_spacing.y;
+    let height = ui.available_height() - LOG_BOTTOM;
+    let height = ((height + gap) / (row + gap)).floor() * (row + gap) - gap;
     ScrollArea::vertical()
         .auto_shrink(false)
         .min_scrolled_height(log_rows_height(ui, LOG_MIN_LINES))
-        .max_height(ui.available_height() - LOG_BOTTOM)
+        .max_height(height)
         .stick_to_bottom(true)
         .show_rows(ui, row, lines.len(), |ui, range| {
             for line in &lines[range] {
@@ -1496,6 +1548,23 @@ fn records_panel(ui: &mut Ui, wanted: &mut f32, add: impl FnOnce(&mut Ui)) -> f3
         *wanted = shown;
     }
     shown
+}
+
+/// 시작 때 인증키를 읽는 동안 지도 자리 (DBR D120)
+fn loading_keys_card(ui: &mut Ui) {
+    ui.add_space(ui.available_height() * 0.25);
+    ui.vertical_centered(|ui| {
+        ui.label(
+            RichText::new("인증키를 불러오는 중입니다")
+                .heading()
+                .strong(),
+        );
+        if cfg!(target_os = "macos") {
+            ui.add_space(6.0);
+            ui.label("암호를 묻는 창이 뜨면 Mac 로그인 암호를 넣고 [항상 허용]을 누르세요.");
+            ui.label("새 판을 설치한 뒤 처음 켤 때 저장해 둔 인증키를 쓰려고 묻습니다.");
+        }
+    });
 }
 
 /// 인증키가 없을 때 지도 자리 (D087). [인증키 입력]을 누르면 true
@@ -1546,6 +1615,12 @@ fn record_table(ui: &mut Ui, id: &str, title: &str, rows: &[Row]) {
 }
 
 impl eframe::App for App {
+    /// 그리지 않는 일. 창을 최소화하면 `ui`는 멈추고 이것만 불린다: 로그 시각과 절전 방지가 늦지 않게 (DBR D123)
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_updates();
+        self.handle_vault();
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         if let Some(line) = self
             .diag
@@ -1554,8 +1629,6 @@ impl eframe::App for App {
         {
             self.note(&line);
         }
-        self.handle_updates();
-        self.handle_vault();
         // 창 닫기는 묻고 닫는다 (원본 【6-51】)
         if ui.input(|i| i.viewport().close_requested()) && !self.quitting {
             ui.ctx()
@@ -1608,6 +1681,10 @@ impl eframe::App for App {
                 .request_repaint_after(Duration::from_secs(1).saturating_sub(self.tick.elapsed()));
         }
         CentralPanel::default().show(ui, |ui| {
+            if self.loading_keys {
+                loading_keys_card(ui);
+                return;
+            }
             if !self.has_key() {
                 if no_key_card(ui) {
                     self.key_dialog = Some(KeyDialog::new(&self.keys, false));
@@ -1639,6 +1716,7 @@ impl eframe::App for App {
         });
         let ctx = self.ctx.clone();
         self.dialogs(&ctx);
+        focus_ring(&ctx);
     }
 
     fn persist_egui_memory(&self) -> bool {
@@ -1652,6 +1730,28 @@ impl eframe::App for App {
             let _ = worker.join();
         }
     }
+}
+
+/// 키보드 초점이 있는 것에 강조색 테두리를 두른다. egui 기본은 바탕만 조금 바뀌어 안 보인다 (DBR D108)
+fn focus_ring(ctx: &egui::Context) {
+    let Some(r) = ctx
+        .memory(egui::Memory::focused)
+        .and_then(|id| ctx.read_response(id))
+    else {
+        return;
+    };
+    // 스크롤로 가려진 부분은 빼고
+    if !r.interact_rect.is_positive() {
+        return;
+    }
+    let dark = ctx.global_style().visuals.dark_mode;
+    let c = theme::derive(if dark { &System::DARK } else { &System::LIGHT }, false).accent;
+    ctx.layer_painter(r.layer_id).rect_stroke(
+        r.interact_rect.expand(1.0),
+        4.0,
+        Stroke::new(2.0, Color32::from_rgb(c.r, c.g, c.b)),
+        egui::StrokeKind::Outside,
+    );
 }
 
 /// Arche 라이트·다크 색 (D020: 고대비는 따르지 않음, 강조색은 Windows 기본 파랑)
@@ -2079,6 +2179,46 @@ mod tests {
             dragged < start - 100.0,
             "끌기가 먹지 않음: {start} → {dragged}"
         );
+    }
+
+    #[test]
+    fn app_log_first_line_is_not_cut() {
+        // 패널 높이가 줄 높이의 배수가 아니어도 첫 줄이 잘려 보이지 않는다
+        let ctx = egui::Context::default();
+        let lines = ["한 줄"; 30];
+        for h in 100_u8..130 {
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    Panel::bottom(egui::Id::unique(h))
+                        .exact_size(f32::from(h))
+                        .show(ui, |ui| log_lines(ui, &lines));
+                });
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            let mut seen = 0;
+            for s in &shapes {
+                if let egui::Shape::Text(t) = &s.shape {
+                    let (text, clip) = (t.visual_bounding_rect(), s.clip_rect);
+                    if text.bottom() > clip.top() && text.top() < clip.bottom() {
+                        seen += 1;
+                        assert!(
+                            text.top() + 0.5 >= clip.top(),
+                            "높이 {h}: 글자 {text} 칸 {clip}"
+                        );
+                    }
+                }
+            }
+            assert!(seen >= 3, "높이 {h}: {seen}줄");
+        }
     }
 
     #[test]

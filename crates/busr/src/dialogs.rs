@@ -226,7 +226,8 @@ fn drag_to_move(ui: &Ui, row: Rect, buttons: Rect) {
     let key = offset_key(ui.layer_id().id);
     let mut row = row;
     row.max.x = buttons.min.x;
-    let drag = ui.interact(row, key, Sense::drag());
+    // 끌기만: Tab이 서지 않게 초점은 받지 않는다 (DBR D108)
+    let drag = ui.interact(row, key, Sense::DRAG);
     if drag.dragged() {
         let delta = drag.drag_delta();
         ui.ctx()
@@ -247,9 +248,14 @@ pub fn keyed(text: &str, key: &str) -> Button<'static> {
     ))
 }
 
-/// 이번 화면에서 Enter를 눌렀는지
+/// 이번 화면에서 Enter를 눌렀는지. 이 창의 단추 등에 초점이 있으면 Enter는 그것을 누르므로 `false`
+/// (입력란은 Enter에 초점을 놓는다) (DBR D108)
 pub fn enter(ui: &Ui) -> bool {
-    ui.input(|i| i.key_pressed(Key::Enter))
+    let on_widget = ui
+        .memory(egui::Memory::focused)
+        .and_then(|id| ui.ctx().read_response(id))
+        .is_some_and(|r| r.layer_id == ui.layer_id());
+    !on_widget && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
 /// 제목 글자. 끌면 창이 옮겨지게 글자 선택을 끈다
@@ -803,6 +809,40 @@ mod tests {
             check_schedule(&f(["2027", "01", "01", "-1", "00"]), now),
             bad
         );
+    }
+
+    /// 확인 창에서 Tab을 `tabs`번 누르고 Enter: 답
+    fn confirm_enter(tabs: usize) -> Option<bool> {
+        let ctx = egui::Context::default();
+        let mut press = vec![None, None];
+        press.extend(std::iter::repeat_n(Some(Key::Tab), tabs));
+        press.push(Some(Key::Enter));
+        let mut answer = None;
+        for key in press {
+            let events = key.map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let input = egui::RawInput {
+                events: events.into_iter().collect(),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| answer = confirm(ui.ctx(), "제목", "글"));
+            out.textures_delta.clear();
+        }
+        answer
+    }
+
+    #[test]
+    fn dialogs_enter_presses_the_focused_button() {
+        // 초점이 없으면 기본 단추 [예], 있으면 그 단추: ×, 아니오, 예 순 (DBR D108)
+        assert_eq!(confirm_enter(0), Some(true));
+        assert_eq!(confirm_enter(1), Some(false));
+        assert_eq!(confirm_enter(2), Some(false));
+        assert_eq!(confirm_enter(3), Some(true));
     }
 
     /// 원본 【6-50】 글자만 이어 붙인 것 (HTML 태그·줄바꿈 제거)

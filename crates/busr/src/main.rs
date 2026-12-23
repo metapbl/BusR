@@ -44,8 +44,6 @@ fn main() -> eframe::Result {
     let config_path = dir.join("Seoul_Bus_Config.ini");
     let config = Config::load(&config_path);
     let fonts = app::load_fonts();
-    // OS 보관소 읽기 실패는 키 없이 시작하고 창에서 안내 (D046)
-    let keys = keys::load(&keys::Os);
     eframe::run_native(
         &title,
         options,
@@ -56,7 +54,6 @@ fn main() -> eframe::Result {
                 config_path,
                 config,
                 fonts,
-                keys,
                 diag,
             )))
         }),
