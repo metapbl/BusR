@@ -48,7 +48,9 @@ fn row(it: &Item) -> RouteRow {
     .collect()
 }
 
-fn text<'a>(row: &'a RouteRow, key: &str) -> &'a str {
+/// 결과 줄의 칸 글자. 없으면 빈 글자
+#[must_use]
+pub fn field<'a>(row: &'a RouteRow, key: &str) -> &'a str {
     row.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
@@ -89,7 +91,7 @@ pub fn all_routes(api: &mut Client) -> Result<AllRoutes, SearchError> {
             Reply::Items(items) => {
                 for it in &items {
                     let row = row(it);
-                    if seen.insert(text(&row, "route_id").to_owned()) {
+                    if seen.insert(field(&row, "route_id").to_owned()) {
                         let corp = it.get("corpNm").map_or("", |s| s.trim());
                         all.push((corp.to_owned(), row));
                     }
@@ -105,7 +107,7 @@ pub fn all_routes(api: &mut Client) -> Result<AllRoutes, SearchError> {
     if failed {
         return Err(SearchError::Failed { warn_limit: warn });
     }
-    all.sort_by_cached_key(|(_, r)| route_sort_key(text(r, "name")));
+    all.sort_by_cached_key(|(_, r)| route_sort_key(field(r, "name")));
     Ok(all)
 }
 
@@ -116,7 +118,7 @@ pub fn by_name(all: &AllRoutes, corps: &Corps, query: &str) -> Vec<RouteRow> {
     let has = |s: &str| s.to_uppercase().contains(&query);
     all.iter()
         .filter(|(corp, row)| {
-            let name = text(row, "name");
+            let name = field(row, "name");
             has(corp) || has(name) || corps.get(name).is_some_and(|c| c.iter().any(|c| has(c)))
         })
         .map(|(_, row)| row.clone())

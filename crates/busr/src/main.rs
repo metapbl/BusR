@@ -9,6 +9,7 @@ mod images;
 mod keys;
 mod log;
 mod map;
+mod search;
 mod theme;
 
 use std::path::PathBuf;

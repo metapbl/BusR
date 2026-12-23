@@ -122,7 +122,10 @@ pub enum Update {
         back: Option<KeyCheck>,
     },
     /// [`Command::Search`] 결과
-    SearchDone(Result<Vec<RouteRow>, SearchError>),
+    SearchDone {
+        query: String,
+        result: Result<Vec<RouteRow>, SearchError>,
+    },
     /// 회사 표의 새 판을 받지 못했다. 있던 표로 계속한다 (D024)
     CorpTableFailed(CorpError),
     /// 예약 시각이 되었다. `applied`: 시작(중지)했으면 true, 이미 기록 중(중지됨)이라 예약만 풀었으면 false
@@ -289,7 +292,7 @@ impl Session {
                 self.send_events(events);
             }
             Command::RemoveRoute(id) => self.judge.remove_route(&id),
-            Command::Search(query) => self.search(&query),
+            Command::Search(query) => self.search(query),
             Command::Start => {
                 self.start_at = None;
                 self.start();
@@ -369,16 +372,16 @@ impl Session {
         }
     }
 
-    fn search(&mut self, query: &str) {
-        let result = if search::is_number(query) {
-            search::by_number(&mut self.client, query)
+    fn search(&mut self, query: String) {
+        let result = if search::is_number(&query) {
+            search::by_number(&mut self.client, &query)
         } else {
-            self.search_name(query)
+            self.search_name(&query)
         };
         if let Err(SearchError::Failed { warn_limit: true }) = result {
             self.send(Update::Judge(Event::LimitWarning));
         }
-        self.send(Update::SearchDone(result));
+        self.send(Update::SearchDone { query, result });
     }
 
     fn search_name(&mut self, query: &str) -> Result<Vec<RouteRow>, SearchError> {

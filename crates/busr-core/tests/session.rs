@@ -820,9 +820,10 @@ fn routes(server: &Server, digit: &str, items: &[Vec<(&'static str, String)>]) {
 fn search(rig: &mut Rig, query: &str) -> (Result<Vec<RouteRow>, SearchError>, Vec<Update>) {
     rig.session.command(Command::Search(query.into()));
     let mut rest = rig.take();
-    let Some(Update::SearchDone(result)) = rest.pop() else {
+    let Some(Update::SearchDone { query: q, result }) = rest.pop() else {
         panic!("검색 결과가 마지막 알림");
     };
+    assert_eq!(q, query);
     (result, rest)
 }
 
@@ -997,4 +998,34 @@ fn search_by_company_does_not_keep_partial_routes() {
             .any(|u| matches!(u, Update::Judge(Event::LimitWarning))),
         "{rest:?}"
     );
+}
+
+/// 검색해 더한 노선은 체크를 풀었다 다시 켜도 더한 차례 자리로 돌아간다: 첫 노선이 파일 이름이 된다 (D012·D023)
+#[test]
+fn added_routes_keep_their_place() {
+    let server = Server::start();
+    one_route(&server, false);
+    let mut rig = Rig::new(&server, "added_order");
+    rig.session.command(Command::LoadRoutes(Vec::new()));
+    let add = |id: &str| Command::AddRoute {
+        id: id.into(),
+        name: format!("노선{id}"),
+    };
+    for id in ["B", "C"] {
+        rig.session.command(add(id));
+    }
+    rig.session.command(Command::RemoveRoute("B".into()));
+    rig.session.command(add("B"));
+    rig.take();
+    rig.session.command(Command::Start);
+    let updates = rig.take();
+    let path = updates.iter().find_map(|u| {
+        if let Update::Started { path, .. } = u {
+            Some(path.display().to_string())
+        } else {
+            None
+        }
+    });
+    let path = path.unwrap_or_else(|| panic!("시작: {updates:?}"));
+    assert!(path.contains("노선B_외1_"), "{path}");
 }

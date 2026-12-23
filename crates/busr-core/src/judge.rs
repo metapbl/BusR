@@ -200,6 +200,10 @@ impl Judge {
             .position(|r| order(&r.id) > order(id))
             .unwrap_or(self.routes.len());
         self.routes.insert(at, route);
+        // 검색해 더한 노선: 체크를 풀었다 다시 켜도 이 자리로 (D023)
+        if !self.route_list.iter().any(|(r, _)| r == id) {
+            self.route_list.push((id.to_owned(), name.to_owned()));
+        }
         std::mem::take(&mut self.events)
     }
 

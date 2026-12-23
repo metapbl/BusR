@@ -92,6 +92,7 @@ fn config_save_favorites_like_python() {
     fs::copy(Path::new(CASES).join("values.ini"), &path).unwrap();
     let mut c = Config::load(&path);
     c.favorites = serde_json::from_value(golden["fav_save"].clone()).unwrap();
+    c.favorites_changed = true;
     c.save(&path).unwrap();
 
     let ours = fs::read_to_string(&path).unwrap();
@@ -113,7 +114,24 @@ fn config_save_favorites_like_python() {
             .1
     };
     assert_eq!(keys(&ours), keys(&python), "[keys] 줄은 그대로");
+    c.favorites_changed = false;
     assert_eq!(Config::load(&path), c);
+}
+
+/// 즐겨찾기를 고치지 않은 창의 저장은 다른 창이 더한 즐겨찾기를 지우지 않는다 (D005)
+#[test]
+fn config_save_keeps_favorites_of_other_window() {
+    let path = temp_dir("config-fav-windows").join("Seoul_Bus_Config.ini");
+    let mut other = Config::load(&path);
+    let mut c = other.clone();
+    c.favorites
+        .push(serde_json::from_str(r#"{"route_id": "1", "name": "650"}"#).unwrap());
+    c.favorites_changed = true;
+    c.save(&path).unwrap();
+    other.refresh_interval = 60;
+    other.save(&path).unwrap();
+    let now = Config::load(&path);
+    assert_eq!((now.favorites, now.refresh_interval), (c.favorites, 60));
 }
 
 #[test]
@@ -125,6 +143,7 @@ fn config_save_keeps_broken_favorites() {
         fs::copy(Path::new(CASES).join(format!("{name}.ini")), &path).unwrap();
         let mut c = Config::load(&path);
         assert!(c.favorites.is_empty(), "{name}");
+        c.favorites_changed = true;
         c.refresh_interval = 60;
         c.save(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
@@ -140,6 +159,7 @@ fn config_save_keeps_broken_favorites() {
     let mut c = Config::load(&path);
     c.favorites
         .push(serde_json::from_str(r#"{"route_id": "1", "name": "650"}"#).unwrap());
+    c.favorites_changed = true;
     c.save(&path).unwrap();
     assert_eq!(Config::load(&path).favorites, c.favorites);
 }
@@ -210,7 +230,7 @@ fn config_save_keeps_what_python_writes() {
 #[test]
 fn config_save_new_file_round_trip() {
     let path = temp_dir("config-new").join("Seoul_Bus_Config.ini");
-    let c = Config {
+    let mut c = Config {
         autostart: false,
         source_sheet: true,
         log_file: false,
@@ -223,9 +243,11 @@ fn config_save_new_file_round_trip() {
         favorites: vec![
             serde_json::from_str(r#"{"route_id": "100100100", "name": "650"}"#).unwrap(),
         ],
+        favorites_changed: true,
         rules: vec![("N13상계".into(), (4, 2)), ("9401".into(), (5, 0))],
     };
     c.save(&path).unwrap();
+    c.favorites_changed = false;
     assert_eq!(Config::load(&path), c);
     let text = fs::read_to_string(&path).unwrap();
     assert!(!text.contains("[keys]"), "[keys]를 새로 만들지 않음");

@@ -32,6 +32,10 @@ impl Theme {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "ini의 서로 무관한 켜고 끄는 값"
+)]
 pub struct Config {
     /// `[options] autostart` — 실행 시 자동 기록 시작
     pub autostart: bool,
@@ -49,6 +53,8 @@ pub struct Config {
     pub theme: Theme,
     /// `[favorites] data` — 즐겨찾기 항목(`route_id`·`name`·`type` 등 원본 검색 결과 칸, 모르는 칸도 그대로)
     pub favorites: Vec<Map<String, Value>>,
+    /// 이번 실행에서 즐겨찾기를 고쳤다. 고치지 않은 창이 다른 창의 즐겨찾기를 옛것으로 덮지 않게, 고쳤을 때만 쓴다 (D005)
+    pub favorites_changed: bool,
 }
 
 impl Default for Config {
@@ -62,6 +68,7 @@ impl Default for Config {
             rules: Vec::new(),
             theme: Theme::System,
             favorites: Vec::new(),
+            favorites_changed: false,
         }
     }
 }
@@ -173,7 +180,10 @@ impl Config {
         }
         // 바뀌었을 때만 쓴다: 그대로면 파이썬판이 쓴 글자를 두고, 없거나 깨졌는데 비어 있으면 원래 글자를 지우지 않는다(원본은 빈 목록으로 덮음)
         let old = favorites(&doc);
-        if old.as_ref() != Some(&self.favorites) && !(old.is_none() && self.favorites.is_empty()) {
+        if self.favorites_changed
+            && old.as_ref() != Some(&self.favorites)
+            && !(old.is_none() && self.favorites.is_empty())
+        {
             let json = serde_json::to_string(&self.favorites).map_err(io::Error::other)?;
             doc.set("favorites", "data", json);
         }

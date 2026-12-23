@@ -107,7 +107,7 @@ pub fn lines(update: &Update) -> Vec<String> {
         | Update::KeysChecked { .. }
         | Update::ApiStats { .. }
         | Update::RecordFiles(_)
-        | Update::SearchDone(_)
+        | Update::SearchDone { .. }
         | Update::Refreshed { .. } => Vec::new(),
     }
 }
@@ -316,6 +316,7 @@ mod tests {
     }
 
     /// 모든 알림 종류 (판정 이벤트 포함). 새 종류가 생기면 `lines`의 match가 먼저 알린다.
+    #[expect(clippy::too_many_lines, reason = "알림 종류마다 하나")]
     fn all_updates() -> Vec<Update> {
         let missing = std::env::temp_dir().join("busr_log_test_없는_폴더");
         let now = NaiveDate::from_ymd_opt(2026, 12, 9)
@@ -401,7 +402,10 @@ mod tests {
                 result: Err(ReanalyzeError::Read(ReadError::NoDataSheet)),
             },
             Update::Woke { minutes: 40 },
-            Update::SearchDone(Ok(Vec::new())),
+            Update::SearchDone {
+                query: "650".into(),
+                result: Ok(Vec::new()),
+            },
             Update::ApiStats {
                 today: [1, 2, 3, 4, 5],
                 yesterday: [0; 5],

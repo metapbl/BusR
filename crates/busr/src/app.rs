@@ -33,6 +33,7 @@ use crate::images;
 use crate::keys::{self, Keys, Verdict};
 use crate::log::Log;
 use crate::map::{self, Icons, RouteMap};
+use crate::search::{SearchAction, SearchDialog};
 use crate::theme::{self, System};
 
 /// 가장 작은 글자 크기: 9pt (96dpi에서 12px, F11)
@@ -63,7 +64,8 @@ pub const MENU_THEME: [(&str, Theme); 3] = [
     ("다크모드", Theme::Dark),
 ];
 pub const MENU_HELP: [&str; 4] = ["단축키", "API 현황 보기", "프로그램 정보 보기", "사용 설명"];
-pub const MENUS: [&str; 3] = ["기록", "설정", "도움말"];
+/// [노선 검색]은 펼치지 않고 바로 창을 연다
+pub const MENUS: [&str; 4] = ["기록", "노선 검색", "설정", "도움말"];
 /// 노선 목록의 종류 색 점 지름 (점)
 const DOT: f32 = 10.0;
 /// 노선 목록 패널 폭 (D085)
@@ -198,6 +200,7 @@ pub struct App {
     schedule_dialog: Option<ScheduleDialog>,
     rules_dialog: Option<RulesDialog>,
     reanalyze_dialog: Option<ReanalyzeDialog>,
+    search_dialog: Option<SearchDialog>,
     /// 예·아니오 확인 창
     confirm: Option<Confirm>,
     /// 시작·중지 예약 시각 (작업 스레드도 같은 값을 들고 시각이 되면 알린다)
@@ -219,8 +222,8 @@ pub struct App {
     kogl: Option<egui::TextureHandle>,
     /// 라이선스 전문 폴더 (실행 파일 폴더의 licenses)
     licenses: PathBuf,
-    /// 노선 목록 체크로 정보를 받는 중인 노선 ID
-    adding: Option<String>,
+    /// 노선 목록 체크나 노선 검색으로 더해 정보를 받는 중인 노선 ID
+    adding: Vec<String>,
     /// 진단 측정 (`BUSR_DIAG`)
     diag: Option<Diag>,
 }
@@ -421,6 +424,7 @@ impl App {
             schedule_dialog: None,
             rules_dialog: None,
             reanalyze_dialog: None,
+            search_dialog: None,
             confirm: None,
             start_at: None,
             stop_at: None,
@@ -432,7 +436,7 @@ impl App {
             help: None,
             kogl: None,
             licenses,
-            adding: None,
+            adding: Vec::new(),
             diag,
         };
         // 창을 띄운 뒤에 읽는다: macOS는 새 판에 키체인 암호를 묻고 답할 때까지 멈춘다 (DBR D120)
@@ -508,11 +512,11 @@ impl App {
                     types,
                 } => self.routes_ready(list, selected, types),
                 Update::Judge(Event::RouteLoaded(r)) => {
-                    // 노선 목록 체크로 하나 더한 노선 (노선 준비 중의 노선 정보는 RoutesReady가 끝을 알린다)
-                    if self.adding.as_ref() == Some(&r.id) {
-                        self.adding = None;
-                        self.ready = true;
-                        self.map_route = Some(r.name.clone());
+                    // 더한 노선 (노선 준비 중의 노선 정보는 RoutesReady가 끝을 알린다)
+                    if let Some(at) = self.adding.iter().position(|id| *id == r.id) {
+                        self.adding.remove(at);
+                        self.ready = self.adding.is_empty();
+                        self.route_types.insert(r.id.clone(), r.rtype.clone());
                     }
                     self.maps.insert(r.name.clone(), RouteMap::new(*r));
                 }
@@ -586,6 +590,11 @@ impl App {
                 Update::Reanalyzed { src, result } => {
                     self.notice = Some(reanalyzed_text(&src, &result));
                 }
+                Update::SearchDone { query, result } => {
+                    if let Some(dialog) = &mut self.search_dialog {
+                        dialog.done(&query, result);
+                    }
+                }
                 Update::RecordFiles(files) => {
                     if let Some(dialog) = &mut self.reanalyze_dialog {
                         dialog.files = Some(files);
@@ -597,7 +606,6 @@ impl App {
                 | Update::Woke { .. }
                 | Update::ConfigFailed(_)
                 | Update::CorpTableFailed(_)
-                | Update::SearchDone(_)
                 | Update::KeysChecked { .. } => {}
             }
         }
@@ -743,6 +751,25 @@ impl App {
                     self.send(Command::Reanalyze(path));
                 }
                 Outcome::Close => self.reanalyze_dialog = None,
+            }
+        }
+        // 예약 시각이 되어 기록이 시작되면 닫는다: 기록 중에는 노선을 바꾸지 않는다 (D005)
+        if self.recording() {
+            self.search_dialog = None;
+        }
+        if let Some(dialog) = &mut self.search_dialog {
+            match dialog.show(ctx, &self.route_list, &mut self.config.favorites) {
+                SearchAction::None => {}
+                SearchAction::Search(query) => self.send(Command::Search(query)),
+                SearchAction::Add(routes) => {
+                    self.search_dialog = None;
+                    self.add_routes(&routes);
+                }
+                SearchAction::Favorites => {
+                    self.config.favorites_changed = true;
+                    self.save_config();
+                }
+                SearchAction::Close => self.search_dialog = None,
             }
         }
         if let Some(dialog) = &mut self.rules_dialog {
@@ -1009,13 +1036,8 @@ impl App {
             .collect();
         self.save_config();
         if checked {
-            self.ready = false;
-            self.adding = Some(id.to_owned());
-            self.note(&format!("노선 추가: [{name}] 정보 조회 중..."));
-            self.send(Command::AddRoute {
-                id: id.to_owned(),
-                name: name.to_owned(),
-            });
+            self.request_route(id, name);
+            self.map_route = Some(name.to_owned());
         } else {
             self.send(Command::RemoveRoute(id.to_owned()));
             if self.map_route.as_deref() == Some(name) {
@@ -1025,11 +1047,39 @@ impl App {
         }
     }
 
+    /// 노선 정보를 받아 판정 대상에 넣는다. 다 받을 때까지 기록을 시작할 수 없다
+    fn request_route(&mut self, id: &str, name: &str) {
+        self.ready = false;
+        self.adding.push(id.to_owned());
+        self.note(&format!("노선 추가: [{name}] 정보 조회 중..."));
+        self.send(Command::AddRoute {
+            id: id.to_owned(),
+            name: name.to_owned(),
+        });
+    }
+
+    /// 노선 검색 창에서 고른 노선을 차례대로 목록 끝에 체크된 채 더하고, 첫 노선의 지도를 보인다 (D018·D023)
+    fn add_routes(&mut self, routes: &[(String, String)]) {
+        self.route_list.extend_from_slice(routes);
+        self.config.selected.extend_from_slice(routes);
+        self.save_config();
+        for (id, name) in routes {
+            self.request_route(id, name);
+        }
+        self.map_route = routes.first().map(|(_, name)| name.clone());
+    }
+
     fn menus(&mut self, ui: &mut Ui) {
         MenuBar::new().ui(ui, |ui| {
             ui.menu_button(MENUS[0], |ui| self.record_menu(ui));
-            ui.menu_button(MENUS[1], |ui| self.settings_menu(ui));
-            ui.menu_button(MENUS[2], |ui| {
+            let search = ui
+                .add_enabled(!self.recording(), egui::Button::new(MENUS[1]))
+                .on_disabled_hover_text("기록 중에는 노선을 바꿀 수 없습니다");
+            if search.clicked() {
+                self.search_dialog = Some(SearchDialog::default());
+            }
+            ui.menu_button(MENUS[2], |ui| self.settings_menu(ui));
+            ui.menu_button(MENUS[3], |ui| {
                 let shortcut = ui.ctx().format_shortcut(&HELP_KEY);
                 if ui
                     .add(egui::Button::new(MENU_HELP[3]).shortcut_text(shortcut))
@@ -1469,28 +1519,9 @@ pub fn table_row(
     }
 }
 
-/// Windows 11식 체크 상자(`round`면 라디오 단추): 꺼지면 흐린 테두리, 켜지면 강조색 채움에 흰 표시 (D075).
-/// egui 메뉴는 상자 테두리를 지워 꺼진 상자가 안 보이므로 직접 그린다. 누르면 `clicked()`
-pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
-    let box_w = ui.spacing().icon_width;
-    let gap = ui.spacing().icon_spacing;
-    let galley = egui::WidgetText::from(text).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,
-        TextStyle::Button,
-    );
-    let h = galley.size().y.max(ui.spacing().interact_size.y);
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(box_w + gap + galley.size().x, h),
-        egui::Sense::click(),
-    );
-    let role = if round {
-        egui::Role::RadioButton
-    } else {
-        egui::Role::CheckBox
-    };
-    response.widget_info(|| egui::WidgetInfo::selected(role, ui.is_enabled(), on, text));
+/// [`tick`]의 상자만 그린다 (줄 전체가 체크 상자인 표에서도 쓴다)
+#[expect(clippy::fn_params_excessive_bools, reason = "상자의 네 가지 상태")]
+pub fn tick_box(ui: &Ui, icon: egui::Rect, on: bool, round: bool, enabled: bool, hovered: bool) {
     let visuals = ui.visuals();
     let c = theme::derive(
         if visuals.dark_mode {
@@ -1502,19 +1533,16 @@ pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
     );
     let rgb = |c: theme::Rgb| Color32::from_rgb(c.r, c.g, c.b);
     let dim = |color: Color32| {
-        if ui.is_enabled() {
+        if enabled {
             color
         } else {
             color.gamma_multiply(0.45)
         }
     };
-    let icon = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + box_w / 2.0, rect.center().y),
-        egui::Vec2::splat(box_w),
-    )
-    .round_to_pixels(ui.pixels_per_point());
+    let icon = icon.round_to_pixels(ui.pixels_per_point());
+    let box_w = icon.width();
     let painter = ui.painter();
-    let border = if response.hovered() {
+    let border = if hovered {
         visuals.text_color()
     } else {
         rgb(c.muted)
@@ -1546,6 +1574,37 @@ pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
             painter.circle_filled(icon.center(), box_w / 5.0, dim(rgb(c.on_accent)));
         }
     }
+}
+
+/// Windows 11식 체크 상자(`round`면 라디오 단추): 꺼지면 흐린 테두리, 켜지면 강조색 채움에 흰 표시 (D075).
+/// egui 메뉴는 상자 테두리를 지워 꺼진 상자가 안 보이므로 직접 그린다. 누르면 `clicked()`
+pub fn tick(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
+    let box_w = ui.spacing().icon_width;
+    let gap = ui.spacing().icon_spacing;
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Button,
+    );
+    let h = galley.size().y.max(ui.spacing().interact_size.y);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(box_w + gap + galley.size().x, h),
+        egui::Sense::click(),
+    );
+    let role = if round {
+        egui::Role::RadioButton
+    } else {
+        egui::Role::CheckBox
+    };
+    response.widget_info(|| egui::WidgetInfo::selected(role, ui.is_enabled(), on, text));
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + box_w / 2.0, rect.center().y),
+        egui::Vec2::splat(box_w),
+    );
+    tick_box(ui, icon, on, round, ui.is_enabled(), response.hovered());
+    let visuals = ui.visuals();
+    let painter = ui.painter();
     let text_color = if ui.is_enabled() {
         visuals.text_color()
     } else {
