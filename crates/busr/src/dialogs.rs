@@ -2,13 +2,14 @@
 //!
 //! 원본의 경고 팝업은 창 안의 빨간 글씨로 보인다 (창 위에 창을 겹치지 않으려고).
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use busr_core::api::{BASE_URL, Endpoint};
 use chrono::{Local, NaiveDate, NaiveDateTime};
 use eframe::egui::{
-    self, Align, Align2, Button, Grid, Id, Key, Layout, Modal, ModalResponse, Rect, Sense,
-    TextEdit, TextStyle, Ui, Vec2,
+    self, Align, Align2, Button, DragValue, Grid, Id, Key, Layout, Modal, ModalResponse, Rect,
+    Sense, TextEdit, TextStyle, Ui, Vec2,
 };
 
 use crate::keys::{Keys, valid_key};
@@ -174,24 +175,55 @@ pub fn parse_interval(text: &str) -> Result<u64, &'static str> {
         .ok_or("갱신주기는 10초 이상이어야 합니다.")
 }
 
-/// 예약 시각 검사: 년·월·일·시·분 (원본 【6-44】【6-46】 `ok`)
-pub fn check_schedule(
-    fields: &[String; 5],
-    now: NaiveDateTime,
-) -> Result<NaiveDateTime, &'static str> {
+/// 예약 시각 입력란: 년·월·일·시·분
+fn parse_schedule(fields: &[String; 5]) -> Result<NaiveDateTime, &'static str> {
     let bad = "올바른 날짜/시간을 입력해주세요.";
     let mut n = [0_u32; 5];
     for (v, f) in n.iter_mut().zip(fields) {
         *v = f.trim().parse().ok().ok_or(bad)?;
     }
     let year = i32::try_from(n[0]).ok().ok_or(bad)?;
-    let target = NaiveDate::from_ymd_opt(year, n[1], n[2])
+    NaiveDate::from_ymd_opt(year, n[1], n[2])
         .and_then(|d| d.and_hms_opt(n[3], n[4], 0))
-        .ok_or(bad)?;
-    if target <= now {
+        .ok_or(bad)
+}
+
+/// 예약 시각과 함께 정한 중지 시각 (정하지 않으면 `None`, DBR D122)
+pub type Booking = (NaiveDateTime, Option<NaiveDateTime>);
+
+/// 예약 시각 검사 (원본 【6-44】【6-46】 `ok`). `until`: 시작 예약에 함께 정한 중지 시각
+pub fn check_schedule(
+    fields: &[String; 5],
+    until: Option<&[String; 5]>,
+    now: NaiveDateTime,
+) -> Result<Booking, &'static str> {
+    let at = parse_schedule(fields)?;
+    if at <= now {
         return Err("현재 시각 이후로 설정해야 합니다.");
     }
-    Ok(target)
+    let until = until.map(parse_schedule).transpose()?;
+    if until.is_some_and(|u| u <= at) {
+        return Err("중지 시각은 시작 시각보다 뒤여야 합니다.");
+    }
+    Ok((at, until))
+}
+
+/// 운행 횟수·교대 검사: (노선, 하루 운행 횟수, 교대 회차), 0은 없음 (DBR 원본 【6-20-4】 `ok`).
+/// 둘 중 하나만 있으면 판정하지 않으므로 받지 않는다 (D021)
+pub fn check_rules(rows: &[(String, usize, usize)]) -> Result<(), String> {
+    for (name, trips, shift) in rows {
+        if (*trips == 0) != (*shift == 0) {
+            return Err(format!(
+                "[{name}] 운행 횟수와 교대를 모두 입력하거나 둘 다 '없음'으로 두세요."
+            ));
+        }
+        if *shift > 0 && shift >= trips {
+            return Err(format!(
+                "[{name}] 교대 회차는 하루 운행 횟수보다 작아야 합니다."
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// 대화상자 하나의 결과
@@ -286,12 +318,17 @@ pub fn cancelled<T>(response: &ModalResponse<T>) -> bool {
 
 /// [확인 Enter]·[취소 Esc] 같은 두 단추 줄. 누른 쪽: `Some(true)` 앞 단추 (Esc는 `cancelled`가 받는다)
 fn ok_cancel(ui: &mut Ui, ok: &str, cancel: &str) -> Option<bool> {
+    ok_cancel_if(ui, true, ok, cancel)
+}
+
+/// `ready`가 아니면 앞 단추를 잠근 [`ok_cancel`]
+fn ok_cancel_if(ui: &mut Ui, ready: bool, ok: &str, cancel: &str) -> Option<bool> {
     let mut pressed = None;
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if ui.add(keyed(cancel, "Esc")).clicked() {
             pressed = Some(false);
         }
-        if ui.add(keyed(ok, "Enter")).clicked() || enter(ui) {
+        if ui.add_enabled(ready, keyed(ok, "Enter")).clicked() || (ready && enter(ui)) {
             pressed = Some(true);
         }
     });
@@ -346,10 +383,83 @@ impl IntervalDialog {
     }
 }
 
+/// 기록 파일 다시 분석 창 (DBR D105): 기록 폴더의 기록 파일 하나를 골라 새 `_완료_v2`로
+#[derive(Default)]
+pub struct ReanalyzeDialog {
+    /// 세션이 보낸 기록 파일, 새 것부터 (받기 전 `None`)
+    pub files: Option<Vec<PathBuf>>,
+    pick: Option<usize>,
+}
+
+impl ReanalyzeDialog {
+    pub fn show(&mut self, ctx: &egui::Context) -> Outcome<PathBuf> {
+        let mut pressed = None;
+        let response = modal(ctx, "reanalyze_dialog").show(ctx, |ui| {
+            ui.set_width(420.0 * crate::app::text_k(ui));
+            if title_bar(ui, "기록 파일 다시 분석") {
+                pressed = Some(false);
+            }
+            ui.label("고른 파일을 바퀴당 한 행으로 다시 분석해 같은 폴더에 _완료_v2 파일을 새로 만듭니다. 원래 파일은 그대로 둡니다.");
+            match &self.files {
+                None => {
+                    ui.label("기록 파일을 찾는 중…");
+                }
+                Some(files) if files.is_empty() => {
+                    ui.label("기록 폴더에 기록 파일이 없습니다.");
+                }
+                Some(files) => {
+                    egui::ScrollArea::vertical()
+                        .max_height(240.0 * crate::app::text_k(ui))
+                        .show(ui, |ui| {
+                            for (i, f) in files.iter().enumerate() {
+                                let name = f.file_name().unwrap_or_default().to_string_lossy();
+                                if ui.selectable_label(self.pick == Some(i), name).clicked() {
+                                    self.pick = Some(i);
+                                }
+                            }
+                        });
+                }
+            }
+            pressed = ok_cancel_if(ui, self.pick.is_some(), "다시 분석", "닫기").or(pressed);
+        });
+        match pressed {
+            Some(true) => self
+                .pick
+                .and_then(|i| self.files.as_ref()?.get(i).cloned())
+                .map_or(Outcome::Open, Outcome::Ok),
+            Some(false) => Outcome::Close,
+            None if cancelled(&response) => Outcome::Close,
+            None => Outcome::Open,
+        }
+    }
+}
+
+/// 예약 시각 입력란 한 줄
+fn schedule_row(ui: &mut Ui, fields: &mut [String; 5]) {
+    ui.horizontal(|ui| {
+        for (text, (unit, width)) in fields.iter_mut().zip([
+            ("년", 52.0),
+            ("월", 32.0),
+            ("일", 32.0),
+            ("시", 32.0),
+            ("분", 32.0),
+        ]) {
+            ui.add(
+                TextEdit::singleline(text)
+                    .desired_width(width * crate::app::text_k(ui))
+                    .align(Align2::CENTER_CENTER),
+            );
+            ui.label(unit);
+        }
+    });
+}
+
 /// 예약 창: 시작 또는 중지 (원본 【6-44】【6-46】)
 pub struct ScheduleDialog {
     start: bool,
     fields: [String; 5],
+    /// 시작 예약에 함께 정하는 중지 시각. 정하지 않으면 계속 기록한다 (DBR D122)
+    until: Option<[String; 5]>,
     error: Option<&'static str>,
 }
 
@@ -360,6 +470,7 @@ impl ScheduleDialog {
         Self {
             start,
             fields: [f("%Y"), f("%m"), f("%d"), f("%H"), f("%M")],
+            until: None,
             error: None,
         }
     }
@@ -368,7 +479,7 @@ impl ScheduleDialog {
         self.start
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) -> Outcome<NaiveDateTime> {
+    pub fn show(&mut self, ctx: &egui::Context) -> Outcome<Booking> {
         let now = Local::now().naive_local();
         // 현재 시각 줄을 1초마다 고친다
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -385,28 +496,110 @@ impl ScheduleDialog {
             }
             ui.label(format!("현재 시각: {}", now.format("%Y-%m-%d %H:%M:%S")));
             ui.label(format!("기록을 {what}할 시각을 입력하세요:"));
-            ui.horizontal(|ui| {
-                for (text, (unit, width)) in self.fields.iter_mut().zip([
-                    ("년", 52.0),
-                    ("월", 32.0),
-                    ("일", 32.0),
-                    ("시", 32.0),
-                    ("분", 32.0),
-                ]) {
-                    ui.add(
-                        TextEdit::singleline(text)
-                            .desired_width(width * crate::app::text_k(ui))
-                            .align(Align2::CENTER_CENTER),
-                    );
-                    ui.label(unit);
+            schedule_row(ui, &mut self.fields);
+            if self.start {
+                let on = self.until.is_some();
+                if crate::app::tick(ui, on, "중지할 시각도 정하기", false).clicked() {
+                    // 날짜를 다시 넣지 않게 시작 시각에서 고친다
+                    self.until = (!on).then(|| self.fields.clone());
+                    self.error = None;
                 }
-            });
+                if let Some(until) = &mut self.until {
+                    schedule_row(ui, until);
+                } else {
+                    ui.weak("정하지 않으면 직접 중지할 때까지 계속 기록합니다.");
+                }
+            }
             error_line(ui, self.error);
             pressed = ok_cancel(ui, "확인", "취소").or(pressed);
         });
         match pressed {
-            Some(true) => match check_schedule(&self.fields, Local::now().naive_local()) {
-                Ok(at) => Outcome::Ok(at),
+            Some(true) => match check_schedule(
+                &self.fields,
+                self.until.as_ref(),
+                Local::now().naive_local(),
+            ) {
+                Ok(booking) => Outcome::Ok(booking),
+                Err(e) => {
+                    self.error = Some(e);
+                    Outcome::Open
+                }
+            },
+            Some(false) => Outcome::Close,
+            None if cancelled(&response) => Outcome::Close,
+            None => Outcome::Open,
+        }
+    }
+}
+
+/// 운행 횟수·교대 창 (DBR 원본 【6-20-4】). 0은 "없음"
+pub struct RulesDialog {
+    rows: Vec<(String, usize, usize)>,
+    error: Option<String>,
+}
+
+impl RulesDialog {
+    /// 노선 목록의 노선 이름과 지금 규칙 (D023)
+    pub fn new(names: &[String], rules: &[(String, (usize, usize))]) -> Self {
+        let rows = names
+            .iter()
+            .map(|n| {
+                let (t, s) = rules
+                    .iter()
+                    .find(|(r, _)| r == n)
+                    .map_or((0, 0), |(_, v)| *v);
+                (n.clone(), t, s)
+            })
+            .collect();
+        Self { rows, error: None }
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) -> Outcome<Vec<(String, usize, usize)>> {
+        let mut pressed = None;
+        let response = modal(ctx, "rules_dialog").show(ctx, |ui| {
+            ui.set_width(480.0 * crate::app::text_k(ui));
+            if title_bar(ui, "운행 횟수 · 교대 설정") {
+                pressed = Some(false);
+            }
+            ui.label("노선마다 하루 운행 횟수와 교대 시점(몇 회 운행 후 교대)을 입력하세요.");
+            ui.label("두 값을 모두 넣은 노선만 불법 판정을 합니다. 모르면 둘 다 '없음'으로 두세요.");
+            // 판정할 수 없는 노선 양해 (D021)
+            ui.weak("순번에 따라 운행 횟수나 교대 시점이 달라 하루 평균이 소수로 나오는 노선은 판정할 수 없습니다. 양해 바라며, 두 값을 '없음'으로 두세요.");
+            ui.add_space(4.0);
+            let none = |v: f64, _| {
+                if v < 0.5 {
+                    "없음".to_owned()
+                } else {
+                    format!("{v}")
+                }
+            };
+            // 목록에 노선이 많을 수 있다
+            egui::ScrollArea::vertical()
+                .max_height(320.0 * crate::app::text_k(ui))
+                .show(ui, |ui| {
+            Grid::new("rules_grid")
+                .striped(true)
+                .num_columns(3)
+                .spacing([24.0, 6.0])
+                .show(ui, |ui| {
+                    ui.strong("노선");
+                    ui.strong("하루 운행 횟수");
+                    ui.strong("교대 (몇 회 운행 후)");
+                    ui.end_row();
+                    for (name, trips, shift) in &mut self.rows {
+                        ui.label(name.as_str());
+                        ui.add(DragValue::new(trips).range(0..=50).custom_formatter(none));
+                        ui.add(DragValue::new(shift).range(0..=50).custom_formatter(none));
+                        ui.end_row();
+                    }
+                });
+                });
+            error_line(ui, self.error.as_deref());
+            pressed = ok_cancel(ui, "확인", "취소").or(pressed);
+        });
+        match pressed {
+            Some(true) => match check_rules(&self.rows) {
+                Ok(()) => Outcome::Ok(self.rows.clone()),
                 Err(e) => {
                     self.error = Some(e);
                     Outcome::Open
@@ -718,6 +911,110 @@ pub fn api_status(ctx: &egui::Context, stats: Option<&([u32; 5], [u32; 5])>) -> 
     open && !response.should_close()
 }
 
+/// 사용 설명 (DBR D116): `# 항목`, `## 제목`, `- 점 줄`, 그 밖은 문단. `` ` `` 사이는 굵게
+const MANUAL: &str = include_str!("help.md");
+
+/// 사용 설명의 항목들: (이름, 줄들)
+fn manual_sections() -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in MANUAL.lines().filter(|l| !l.is_empty()) {
+        if let Some(name) = line.strip_prefix("# ") {
+            sections.push((name, Vec::new()));
+        } else if let Some((_, lines)) = sections.last_mut() {
+            lines.push(line);
+        }
+    }
+    sections
+}
+
+/// 줄바꿈되는 한 문단
+fn paragraph(ui: &mut Ui, text: &str) {
+    let mut job = egui::text::LayoutJob::default();
+    for (i, part) in text.split('`').enumerate() {
+        let part = egui::RichText::new(part);
+        let part = if i % 2 == 1 {
+            part.family(egui::FontFamily::Name("bold".into()))
+        } else {
+            part
+        };
+        part.append_to(
+            &mut job,
+            ui.style(),
+            egui::FontSelection::Default,
+            Align::Center,
+        );
+    }
+    ui.add(egui::Label::new(job).wrap());
+}
+
+fn manual_line(ui: &mut Ui, line: &str) {
+    if let Some(title) = line.strip_prefix("## ") {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(title).heading());
+    } else if let Some(item) = line.strip_prefix("- ") {
+        ui.horizontal_top(|ui| {
+            ui.label("•");
+            paragraph(ui, item);
+        });
+    } else {
+        paragraph(ui, line);
+    }
+}
+
+/// 사용 설명 창 (DBR D116). `section`: 고른 항목. 닫으면 `false`
+pub fn manual(ctx: &egui::Context, section: &mut usize) -> bool {
+    let mut open = true;
+    let response = modal(ctx, "manual").show(ctx, |ui| {
+        let k = crate::app::text_k(ui);
+        let screen = ctx.content_rect();
+        ui.set_width((780.0 * k).min(screen.width() * 0.9));
+        if title_bar(ui, "사용 설명") {
+            open = false;
+        }
+        let sections = manual_sections();
+        let height = screen.height() * 0.7;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(160.0 * k);
+                for (i, (name, _)) in sections.iter().enumerate() {
+                    if ui.selectable_label(*section == i, *name).clicked() {
+                        *section = i;
+                    }
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt(*section)
+                .auto_shrink(false)
+                .max_height(height)
+                .min_scrolled_height(height)
+                .show(ui, |ui| {
+                    // 마우스 없이도 넘길 수 있게
+                    for (key, way) in [(Key::PageDown, -0.9), (Key::PageUp, 0.9)] {
+                        if ui.input(|i| i.key_pressed(key)) {
+                            ui.scroll_with_delta(Vec2::new(0.0, height * way));
+                        }
+                    }
+                    // 스크롤 칸은 바깥의 가로 배치를 물려받는다
+                    ui.vertical(|ui| {
+                        for line in &sections[*section].1 {
+                            manual_line(ui, line);
+                        }
+                    });
+                });
+        });
+        ui.separator();
+        // 한 줄 높이로 묶는다: 남은 높이를 차지하면 앱 창을 줄여도 이 창이 줄지 않는다
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(keyed("닫기", "Esc")).clicked() {
+                    open = false;
+                }
+            });
+        });
+    });
+    open && !response.should_close()
+}
+
 /// 단축키 창 (F11). (단축키, 하는 일). 닫으면 `false`
 pub fn shortcuts(ctx: &egui::Context, keys: &[(String, &str)]) -> bool {
     let mut open = true;
@@ -775,40 +1072,71 @@ mod tests {
             .and_then(|d| d.and_hms_opt(10, 31, 0))
             .expect("시각");
         assert_eq!(
-            check_schedule(&f(["2026", "12", "09", "10", "31"]), now),
-            Ok(later)
+            check_schedule(&f(["2026", "12", "09", "10", "31"]), None, now),
+            Ok((later, None))
         );
         assert_eq!(
-            check_schedule(&f([" 2026", "12", "9", "10 ", "31"]), now),
-            Ok(later)
+            check_schedule(&f([" 2026", "12", "9", "10 ", "31"]), None, now),
+            Ok((later, None))
         );
         let past = Err("현재 시각 이후로 설정해야 합니다.");
         // 지금 분(초는 0)은 지난 시각
         assert_eq!(
-            check_schedule(&f(["2026", "12", "09", "10", "30"]), now),
+            check_schedule(&f(["2026", "12", "09", "10", "30"]), None, now),
             past
         );
         assert_eq!(
-            check_schedule(&f(["2025", "12", "09", "11", "00"]), now),
+            check_schedule(&f(["2025", "12", "09", "11", "00"]), None, now),
             past
         );
         let bad = Err("올바른 날짜/시간을 입력해주세요.");
         assert_eq!(
-            check_schedule(&f(["2027", "02", "30", "10", "00"]), now),
+            check_schedule(&f(["2027", "02", "30", "10", "00"]), None, now),
             bad
         );
         assert_eq!(
-            check_schedule(&f(["2027", "01", "01", "24", "00"]), now),
+            check_schedule(&f(["2027", "01", "01", "24", "00"]), None, now),
             bad
         );
         assert_eq!(
-            check_schedule(&f(["2027", "01", "01", "가", "00"]), now),
+            check_schedule(&f(["2027", "01", "01", "가", "00"]), None, now),
             bad
         );
         assert_eq!(
-            check_schedule(&f(["2027", "01", "01", "-1", "00"]), now),
+            check_schedule(&f(["2027", "01", "01", "-1", "00"]), None, now),
             bad
         );
+        // 함께 정한 중지 시각은 시작보다 뒤 (DBR D122)
+        let start = f(["2026", "12", "09", "10", "31"]);
+        let until = f(["2026", "12", "10", "02", "00"]);
+        let end = NaiveDate::from_ymd_opt(2026, 12, 10)
+            .and_then(|d| d.and_hms_opt(2, 0, 0))
+            .expect("시각");
+        assert_eq!(
+            check_schedule(&start, Some(&until), now),
+            Ok((later, Some(end)))
+        );
+        assert_eq!(
+            check_schedule(&start, Some(&start), now),
+            Err("중지 시각은 시작 시각보다 뒤여야 합니다.")
+        );
+        assert_eq!(
+            check_schedule(&start, Some(&f(["2026", "12", "", "02", "00"])), now),
+            bad
+        );
+    }
+
+    #[test]
+    fn dialogs_check_rules_needs_both_values() {
+        let check = |trips, shift| check_rules(&[("650".to_owned(), trips, shift)]);
+        assert_eq!(check(0, 0), Ok(()));
+        assert_eq!(check(5, 3), Ok(()));
+        let both = Err("[650] 운행 횟수와 교대를 모두 입력하거나 둘 다 '없음'으로 두세요.".into());
+        assert_eq!(check(5, 0), both);
+        assert_eq!(check(0, 3), both);
+        let less = Err("[650] 교대 회차는 하루 운행 횟수보다 작아야 합니다.".into());
+        assert_eq!(check(5, 5), less);
+        assert_eq!(check(3, 5), less);
     }
 
     /// 확인 창에서 Tab을 `tabs`번 누르고 Enter: 답
@@ -939,6 +1267,24 @@ mod tests {
         let source = include_str!("../../../Seoul_Bus_Drive_Recorder_v1_23.py");
         assert!(source.contains("● 만든이 : 박 국 환 ( "));
         assert!(source.contains("● 데이터 출처 : 공공데이터포털 Open API ( "));
+    }
+
+    #[test]
+    fn dialogs_manual_names_real_menus() {
+        use crate::app::{MENU_HELP, MENU_RECORD, MENU_SETTINGS, MENUS};
+        let menus = [&MENUS[..], &MENU_RECORD, &MENU_SETTINGS, &MENU_HELP].concat();
+        let sections = manual_sections();
+        assert_eq!(sections.len(), 8);
+        for (name, lines) in sections {
+            assert!(!lines.is_empty(), "{name}");
+            for line in lines {
+                assert_eq!(line.matches('`').count() % 2, 0, "{line}");
+                for part in line.split('[').skip(1) {
+                    let menu = part.split(']').next().unwrap_or_default();
+                    assert!(menus.contains(&menu), "메뉴에 없음: [{menu}]");
+                }
+            }
+        }
     }
 
     #[test]

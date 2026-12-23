@@ -166,6 +166,7 @@ fn config_load_routes_and_theme() {
     );
     assert_eq!(syntax.theme, Theme::Light);
     assert_eq!(load("dup_key"), Config::default(), "형식 오류면 기본값");
+    assert!(values.log_file, "없으면 켜짐");
 }
 
 #[test]
@@ -212,6 +213,7 @@ fn config_save_new_file_round_trip() {
     let c = Config {
         autostart: false,
         source_sheet: true,
+        log_file: false,
         refresh_interval: 40,
         selected: vec![
             ("100100100".into(), "650".into()),

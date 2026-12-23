@@ -50,6 +50,12 @@ pub fn live_stem(tag: &str, now: NaiveDateTime) -> String {
     format!("{PREFIX}{tag}_{}", now.format("%Y%m%d_%H%M%S"))
 }
 
+/// 로그 파일 이름: `운행기록_YYYYMMDD_로그.txt` (영업일, DBR D114). 노선에 상관없이 하루 한 파일이고 여러 창이 함께 쓴다 (D023).
+#[must_use]
+pub fn log_name(now: NaiveDateTime) -> String {
+    format!("{PREFIX}{}_로그.txt", business_day_of(now).format("%Y%m%d"))
+}
+
 /// 완료 파일 이름(확장자 없이): `운행기록_{태그}_YYYYMMDD_완료`.
 #[must_use]
 pub fn done_stem(tag: &str, day: NaiveDate) -> String {

@@ -5,17 +5,23 @@
 //! 화면이 직접 하는 일(기록 중지, 예약 등록·취소, 설정 바꾸기)의 줄은 그 화면 코드가 [`Log::push`]로 쓴다.
 
 use std::collections::{HashSet, VecDeque};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::{self, JoinHandle};
 
+use busr_core::day::log_name;
 use busr_core::judge::Event;
 use busr_core::record::SaveError;
 use busr_core::session::Update;
-use chrono::NaiveTime;
+use chrono::{Local, NaiveDateTime, NaiveTime};
 
 /// 원본 `setMaximumBlockCount(3000)`
 pub const MAX_LINES: usize = 3000;
 
 /// 불법 횟수 (여객자동차법 바퀴, 근로기준법 근무)를 괄호로 (DBR D124). 판정한 노선이 없으면 빈 글자 (D021)
-fn illegal_text(count: Option<(usize, usize)>) -> String {
+pub fn illegal_text(count: Option<(usize, usize)>) -> String {
     count.map_or_else(String::new, |(trips, shifts)| {
         format!(" (불법: 여객자동차법 {trips}회 · 근로기준법 {shifts}건)")
     })
@@ -146,25 +152,111 @@ fn file_name(path: &std::path::Path) -> String {
         .into_owned()
 }
 
+/// 로그 파일에 이어 쓰는 스레드 (DBR D114). 화면 스레드는 줄만 보낸다. 줄마다 열고 닫아 갑자기 꺼져도 그때까지 남는다.
+#[derive(Debug)]
+struct LogFile {
+    lines: Sender<(NaiveDateTime, String)>,
+    failed: Receiver<String>,
+    writer: JoinHandle<()>,
+}
+
+impl LogFile {
+    fn new(dir: PathBuf) -> Self {
+        let (lines, rx) = mpsc::channel::<(NaiveDateTime, String)>();
+        let (tx, failed) = mpsc::channel();
+        let writer = thread::spawn(move || {
+            let mut ok = true;
+            for (time, text) in rx {
+                let result = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join(log_name(time)))
+                    .and_then(|mut f| {
+                        f.write_all(
+                            format!("[{}] {text}\n", time.format("%Y-%m-%d %H:%M:%S")).as_bytes(),
+                        )
+                    });
+                // 실패가 이어지면 처음 한 번만 알린다
+                if let Err(e) = &result
+                    && ok
+                {
+                    let _ = tx.send(e.to_string());
+                }
+                ok = result.is_ok();
+            }
+        });
+        Self {
+            lines,
+            failed,
+            writer,
+        }
+    }
+}
+
 /// 로그 창의 줄들: `[시:분:초] 문구`, 오래된 줄부터 지워 [`MAX_LINES`]줄까지.
 #[derive(Debug, Default)]
 pub struct Log {
     lines: VecDeque<String>,
     /// 응답 오류로 건너뛰는 중인 노선 (D059)
     skipping: HashSet<String>,
+    file: Option<LogFile>,
 }
 
 impl Log {
+    /// `dir`: 로그 파일도 쓸 폴더 (DBR D114)
+    #[must_use]
+    pub fn new(dir: Option<PathBuf>) -> Self {
+        Self {
+            file: dir.map(LogFile::new),
+            ..Self::default()
+        }
+    }
+
     pub fn push(&mut self, time: NaiveTime, text: &str) {
-        self.push_plain(&format!("[{}] {text}", time.format("%H:%M:%S")));
+        self.show(format!("[{}] {text}", time.format("%H:%M:%S")));
+        self.write(Local::now().date_naive().and_time(time), text);
     }
 
     /// 시각 없는 줄 (늘 해당하는 안내)
     pub fn push_plain(&mut self, text: &str) {
+        self.show(text.to_owned());
+        self.write(Local::now().naive_local(), text);
+    }
+
+    fn show(&mut self, line: String) {
         if self.lines.len() == MAX_LINES {
             self.lines.pop_front();
         }
-        self.lines.push_back(text.to_owned());
+        self.lines.push_back(line);
+    }
+
+    fn write(&self, time: NaiveDateTime, text: &str) {
+        if let Some(f) = &self.file {
+            let _ = f.lines.send((time, text.to_owned()));
+        }
+    }
+
+    /// 이 폴더의 로그 파일에도 쓰기 시작한다 (DBR D114)
+    pub fn save_to(&mut self, dir: PathBuf) {
+        self.file = Some(LogFile::new(dir));
+    }
+
+    /// 남은 줄을 다 쓰고 파일 쓰기를 끝낸다
+    pub fn stop_saving(&mut self) {
+        if let Some(LogFile { lines, writer, .. }) = self.file.take() {
+            drop(lines);
+            let _ = writer.join();
+        }
+    }
+
+    /// 파일에 쓰지 못했으면 화면에 알린다
+    pub fn check_file(&mut self, time: NaiveTime) {
+        if let Some(e) = self.file.as_ref().and_then(|f| f.failed.try_recv().ok()) {
+            self.push(
+                time,
+                &format!("[경고] 로그 파일을 저장하지 못했습니다: {e}"),
+            );
+        }
     }
 
     /// 알림을 로그에 쓴다. 같은 노선의 `Skipped`가 이어지면 처음 한 번만, 그 노선 응답이 다시 오면
@@ -427,6 +519,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn log_file_appends_same_lines_as_screen() {
+        let dir = std::env::temp_dir().join(format!("busr-log-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("임시 폴더");
+        let mut log = Log::default();
+        log.push(t(43200), "켜기 전");
+        for text in ["첫 줄", "다시 켠 뒤"] {
+            log.save_to(dir.clone());
+            log.push(t(43200), text);
+            log.stop_saving();
+        }
+        log.push(t(43200), "끈 뒤");
+        let noon = Local::now().date_naive().and_time(t(43200));
+        let text = std::fs::read_to_string(dir.join(log_name(noon))).expect("로그 파일");
+        let date = noon.format("%Y-%m-%d");
+        assert_eq!(
+            text,
+            format!("[{date} 12:00:00] 첫 줄\n[{date} 12:00:00] 다시 켠 뒤\n")
+        );
+        std::fs::remove_dir_all(&dir).expect("지우기");
+    }
+
+    #[test]
+    fn log_file_failure_is_shown_once() {
+        let mut log = Log::default();
+        log.save_to(std::env::temp_dir().join("busr_log_test_없는_폴더"));
+        let wait = |log: &mut Log| {
+            log.push(t(0), "줄");
+            thread::sleep(std::time::Duration::from_millis(200));
+            log.check_file(t(0));
+        };
+        wait(&mut log);
+        wait(&mut log);
+        let warnings = log.lines().filter(|l| l.contains("[경고] 로그 파일"));
+        assert_eq!(warnings.count(), 1);
     }
 
     #[test]

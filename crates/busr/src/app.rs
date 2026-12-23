@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use busr_core::api::{BASE_URL, Client, KeyCheck, TIMEOUT};
 use busr_core::config::{Config, Theme};
 use busr_core::judge::Event;
+use busr_core::record::{Done, ReanalyzeError};
 use busr_core::session::{Command, Session, Settings, Update};
 use chrono::{Local, NaiveDateTime};
 use eframe::egui::{
@@ -24,7 +25,10 @@ use eframe::egui::{
 
 use eframe::egui::emath::GuiRounding as _;
 
-use crate::dialogs::{self, IntervalDialog, KeyAction, KeyDialog, Outcome, ScheduleDialog};
+use crate::dialogs::{
+    self, IntervalDialog, KeyAction, KeyDialog, Outcome, ReanalyzeDialog, RulesDialog,
+    ScheduleDialog,
+};
 use crate::images;
 use crate::keys::{self, Keys, Verdict};
 use crate::log::Log;
@@ -38,20 +42,27 @@ const BODY: f32 = 13.5;
 
 /// 메뉴 항목 (F11 메뉴 재편, D049). 기록 중이면 [기록]의 앞 두 항목은 "기록 중지"·"예약 기록 중지".
 /// 노선 고르기는 메뉴가 아니라 지도 왼쪽 노선 목록이다 (D085).
-pub const MENU_RECORD: [&str; 3] = ["기록 시작", "예약 기록 시작", "프로그램 종료"];
-pub const MENU_SETTINGS: [&str; 5] = [
+pub const MENU_RECORD: [&str; 4] = [
+    "기록 시작",
+    "예약 기록 시작",
+    "기록 파일 다시 분석…",
+    "프로그램 종료",
+];
+pub const MENU_SETTINGS: [&str; 7] = [
     "인증키 입력",
     "갱신주기 입력",
+    "운행 횟수 · 교대 설정",
     "엑셀 출처 표시 시트 추가",
     "실행 시 자동 기록 시작",
     "테마",
+    "로그 파일 저장",
 ];
 pub const MENU_THEME: [(&str, Theme); 3] = [
     ("시스템 기본", Theme::System),
     ("라이트모드", Theme::Light),
     ("다크모드", Theme::Dark),
 ];
-pub const MENU_HELP: [&str; 3] = ["단축키", "API 현황 보기", "프로그램 정보 보기"];
+pub const MENU_HELP: [&str; 4] = ["단축키", "API 현황 보기", "프로그램 정보 보기", "사용 설명"];
 pub const MENUS: [&str; 3] = ["기록", "설정", "도움말"];
 /// 노선 목록의 종류 색 점 지름 (점)
 const DOT: f32 = 10.0;
@@ -77,6 +88,7 @@ const SLEEP_NOTE: &str = "(주의) 기록 중 자동 절전은 프로그램이 �
 
 const RECORD_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
 const FOLDER_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+const HELP_KEY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F1);
 
 /// 기록 표 한 행 (원본 【5】: 시각·노선·차량번호·상태)
 struct Row {
@@ -100,14 +112,14 @@ impl Status {
     /// 보일 글과 경고 여부: 다음 갱신 예정에서 60초를 넘기면 경고 (깨어남 판정과 같은 여유, D044)
     fn line(&self, now: NaiveDateTime) -> (String, bool) {
         let day = |t: NaiveDateTime| t.format("%Y-%m-%d %H:%M").to_string();
-        if !self.recording {
-            let text = self.start_at.map_or_else(
-                || "○ 기록 대기".to_owned(),
-                |t| format!("○ 시작 예약 {}", day(t)),
-            );
-            return (text, false);
-        }
         let (mut text, warn) = match self.refreshed {
+            _ if !self.recording => (
+                self.start_at.map_or_else(
+                    || "○ 기록 대기".to_owned(),
+                    |t| format!("○ 시작 예약 {}", day(t)),
+                ),
+                false,
+            ),
             None => ("● 기록 중 · 첫 갱신 기다리는 중".to_owned(), false),
             Some((at, next)) => {
                 let clock = at.format("%H:%M:%S");
@@ -184,6 +196,8 @@ pub struct App {
     notice: Option<String>,
     interval_dialog: Option<IntervalDialog>,
     schedule_dialog: Option<ScheduleDialog>,
+    rules_dialog: Option<RulesDialog>,
+    reanalyze_dialog: Option<ReanalyzeDialog>,
     /// 예·아니오 확인 창
     confirm: Option<Confirm>,
     /// 시작·중지 예약 시각 (작업 스레드도 같은 값을 들고 시각이 되면 알린다)
@@ -257,6 +271,8 @@ impl Diag {
 
 /// [도움말] 창 (원본 【6-49】【6-50】, F11 단축키)
 enum Help {
+    /// 사용 설명에서 고른 항목 (DBR D116)
+    Manual(usize),
     Shortcuts,
     /// 작업 스레드 답을 기다리면 `None`
     Api(Option<([u32; 5], [u32; 5])>),
@@ -274,7 +290,7 @@ enum Confirm {
     StopScheduled,
     Stop,
     /// 화면에 이전 기록이 있는데 시작 예약
-    ScheduleOver(NaiveDateTime),
+    ScheduleOver(dialogs::Booking),
     Quit,
 }
 
@@ -330,7 +346,7 @@ impl App {
         diag: Option<Diag>,
     ) -> Self {
         let ctx = cc.egui_ctx.clone();
-        let mut log = Log::default();
+        let mut log = Log::new(config.log_file.then(|| dir.clone()));
         let autostart = config.autostart;
         let licenses = dir.join("licenses");
         let fonts = fonts.unwrap_or_else(|| {
@@ -403,6 +419,8 @@ impl App {
             notice: None,
             interval_dialog: None,
             schedule_dialog: None,
+            rules_dialog: None,
+            reanalyze_dialog: None,
             confirm: None,
             start_at: None,
             stop_at: None,
@@ -564,13 +582,19 @@ impl App {
                 }
                 // 영업일이 바뀌면 경로 표시·[파일열기]·[폴더열기]도 새 실시간 파일로 (원본 【6-8】)
                 Update::Completed { live, .. } => self.live = Some(live),
+                Update::Reanalyzed { src, result } => {
+                    self.notice = Some(reanalyzed_text(&src, &result));
+                }
+                Update::RecordFiles(files) => {
+                    if let Some(dialog) = &mut self.reanalyze_dialog {
+                        dialog.files = Some(files);
+                    }
+                }
                 Update::Judge(_)
                 | Update::SaveFailed(_)
                 | Update::CompleteFailed(_)
                 | Update::Woke { .. }
                 | Update::ConfigFailed(_)
-                | Update::RecordFiles(_)
-                | Update::Reanalyzed { .. }
                 | Update::KeysChecked { .. } => {}
             }
         }
@@ -695,15 +719,37 @@ impl App {
             let start = dialog.start();
             match dialog.show(ctx) {
                 Outcome::Open => {}
-                Outcome::Ok(at) => {
+                Outcome::Ok(booking) => {
                     self.schedule_dialog = None;
                     if start && self.has_records() {
-                        self.confirm = Some(Confirm::ScheduleOver(at));
+                        self.confirm = Some(Confirm::ScheduleOver(booking));
+                    } else if start {
+                        self.schedule_start(booking);
                     } else {
-                        self.schedule(start, at);
+                        self.schedule_stop(booking.0);
                     }
                 }
                 Outcome::Close => self.schedule_dialog = None,
+            }
+        }
+        if let Some(dialog) = &mut self.reanalyze_dialog {
+            match dialog.show(ctx) {
+                Outcome::Open => {}
+                Outcome::Ok(path) => {
+                    self.reanalyze_dialog = None;
+                    self.send(Command::Reanalyze(path));
+                }
+                Outcome::Close => self.reanalyze_dialog = None,
+            }
+        }
+        if let Some(dialog) = &mut self.rules_dialog {
+            match dialog.show(ctx) {
+                Outcome::Open => {}
+                Outcome::Ok(rows) => {
+                    self.rules_dialog = None;
+                    self.save_rules(rows);
+                }
+                Outcome::Close => self.rules_dialog = None,
             }
         }
         if let Some(asked) = &self.confirm {
@@ -730,10 +776,12 @@ impl App {
     }
 
     fn help_dialog(&mut self, ctx: &egui::Context) {
-        let open = match &self.help {
+        let open = match &mut self.help {
             None => return,
+            Some(Help::Manual(section)) => dialogs::manual(ctx, section),
             Some(Help::Shortcuts) => {
                 let keys = [
+                    (ctx.format_shortcut(&HELP_KEY), "사용 설명"),
                     (ctx.format_shortcut(&RECORD_KEY), "기록 시작 / 기록 중지"),
                     (
                         ctx.format_shortcut(&FOLDER_KEY),
@@ -785,8 +833,7 @@ impl App {
     fn confirmed(&mut self, asked: Confirm, ctx: &egui::Context) {
         match asked {
             Confirm::CancelSchedule => {
-                self.start_at = None;
-                self.send(Command::ScheduleStart(None));
+                self.cancel_start();
                 self.note("[예약] 예약이 취소되고 기록을 시작합니다.");
                 self.start_record();
             }
@@ -802,7 +849,7 @@ impl App {
                 self.note("■ 기록을 중지합니다.");
                 self.send(Command::Stop);
             }
-            Confirm::ScheduleOver(at) => self.schedule(true, at),
+            Confirm::ScheduleOver(booking) => self.schedule_start(booking),
             Confirm::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -829,28 +876,45 @@ impl App {
         }
     }
 
-    /// 예약 등록 (원본 【6-44】【6-46】 `ok` 뒤)
-    fn schedule(&mut self, start: bool, at: NaiveDateTime) {
-        let ts = at.format("%Y-%m-%d %H:%M");
-        if start {
-            self.start_at = Some(at);
-            self.send(Command::ScheduleStart(Some(at)));
-            self.note(&format!(
-                "[예약] 기록 예약 완료 — {ts} 에 자동으로 기록을 시작합니다."
-            ));
+    /// 시작 예약 등록 (원본 【6-44】 `ok` 뒤). 중지 시각도 정했으면 함께 (DBR D122)
+    fn schedule_start(&mut self, (at, until): dialogs::Booking) {
+        self.start_at = Some(at);
+        self.send(Command::ScheduleStart(Some(at)));
+        self.note(&format!(
+            "[예약] 기록 예약 완료 — {} 에 자동으로 기록을 시작합니다.",
+            at.format("%Y-%m-%d %H:%M")
+        ));
+        if let Some(until) = until {
+            self.schedule_stop(until);
         } else {
-            self.stop_at = Some(at);
-            self.send(Command::ScheduleStop(Some(at)));
-            self.note(&format!(
-                "[예약] 중지 예약 완료 — {ts} 에 자동으로 기록을 중지합니다."
-            ));
+            // 시작하지 못한 지난 예약의 중지 시각이 남아 있으면 푼다
+            self.stop_at = None;
+            self.send(Command::ScheduleStop(None));
         }
+    }
+
+    /// 중지 예약 등록 (원본 【6-46】 `ok` 뒤)
+    fn schedule_stop(&mut self, at: NaiveDateTime) {
+        self.stop_at = Some(at);
+        self.send(Command::ScheduleStop(Some(at)));
+        self.note(&format!(
+            "[예약] 중지 예약 완료 — {} 에 자동으로 기록을 중지합니다.",
+            at.format("%Y-%m-%d %H:%M")
+        ));
+    }
+
+    /// 시작 예약과 함께 정한 중지 예약을 푼다
+    fn cancel_start(&mut self) {
+        self.start_at = None;
+        self.stop_at = None;
+        self.send(Command::ScheduleStart(None));
+        self.send(Command::ScheduleStop(None));
     }
 
     /// [예약 기록 시작] 메뉴 4가지 (원본 【6-43】)
     fn schedule_menu(&mut self) {
-        if self.start_at.take().is_some() {
-            self.send(Command::ScheduleStart(None));
+        if self.start_at.is_some() {
+            self.cancel_start();
             self.note("[예약] 시작 예약이 취소되었습니다.");
         } else if self.recording() && self.stop_at.take().is_some() {
             self.send(Command::ScheduleStop(None));
@@ -859,6 +923,16 @@ impl App {
             let start = !self.recording();
             self.schedule_dialog = Some(ScheduleDialog::new(start, Local::now().naive_local()));
         }
+    }
+
+    /// [운행 횟수 · 교대 설정] 저장 (DBR 원본 【6-20-4】)
+    fn save_rules(&mut self, rows: Vec<(String, usize, usize)>) {
+        put_rules(&mut self.config.rules, rows);
+        self.send(Command::SetRules(
+            self.config.rules.iter().cloned().collect(),
+        ));
+        self.save_config();
+        self.note("운행 횟수 · 교대 설정을 저장했습니다.");
     }
 
     /// 실행 시 자동 기록 시작 (원본 【6-28】): 첫 노선 준비 뒤 한 번, 키가 있을 때만
@@ -953,6 +1027,13 @@ impl App {
             ui.menu_button(MENUS[0], |ui| self.record_menu(ui));
             ui.menu_button(MENUS[1], |ui| self.settings_menu(ui));
             ui.menu_button(MENUS[2], |ui| {
+                let shortcut = ui.ctx().format_shortcut(&HELP_KEY);
+                if ui
+                    .add(egui::Button::new(MENU_HELP[3]).shortcut_text(shortcut))
+                    .clicked()
+                {
+                    self.help = Some(Help::Manual(0));
+                }
                 if ui.button(MENU_HELP[0]).clicked() {
                     self.help = Some(Help::Shortcuts);
                 }
@@ -1170,6 +1251,7 @@ impl App {
         }
         let ts = |t: NaiveDateTime| t.format("%Y-%m-%d %H:%M").to_string();
         let schedule = match (self.start_at, self.recording(), self.stop_at) {
+            (Some(t), _, Some(u)) => format!("예약 취소 ({} ~ {} 예약됨)", ts(t), ts(u)),
             (Some(t), ..) => format!("예약 취소 ({} 예약됨)", ts(t)),
             (None, true, Some(t)) => format!("예약 중지 취소 ({} 예약됨)", ts(t)),
             (None, true, None) => "예약 기록 중지".to_owned(),
@@ -1183,6 +1265,11 @@ impl App {
         }
         ui.separator();
         if ui.button(MENU_RECORD[2]).clicked() {
+            self.reanalyze_dialog = Some(ReanalyzeDialog::default());
+            self.send(Command::RecordFiles);
+        }
+        ui.separator();
+        if ui.button(MENU_RECORD[3]).clicked() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -1199,8 +1286,19 @@ impl App {
         if ui.button(MENU_SETTINGS[1]).clicked() {
             self.interval_dialog = Some(IntervalDialog::new(self.config.refresh_interval));
         }
+        // 목록에 노선이 없으면 정할 노선이 없다: 잠근다 (DBR D090). 체크하지 않은 노선도 정한다 (D023)
+        let rules = ui
+            .add_enabled(
+                !self.route_list.is_empty(),
+                egui::Button::new(MENU_SETTINGS[2]),
+            )
+            .on_disabled_hover_text("왼쪽 노선 목록에 노선이 있어야 합니다");
+        if rules.clicked() {
+            let names: Vec<String> = self.route_list.iter().map(|(_, n)| n.clone()).collect();
+            self.rules_dialog = Some(RulesDialog::new(&names, &self.config.rules));
+        }
         // 테마는 위 설정들과 같은 묶음 (D075)
-        ui.menu_button(MENU_SETTINGS[4], |ui| {
+        ui.menu_button(MENU_SETTINGS[5], |ui| {
             for (label, theme) in MENU_THEME {
                 if tick(ui, self.config.theme == theme, label, true).clicked() {
                     self.config.theme = theme;
@@ -1210,7 +1308,7 @@ impl App {
             }
         });
         ui.separator();
-        if tick(ui, self.config.source_sheet, MENU_SETTINGS[2], false).clicked() {
+        if tick(ui, self.config.source_sheet, MENU_SETTINGS[3], false).clicked() {
             self.config.source_sheet = !self.config.source_sheet;
             let on = self.config.source_sheet;
             self.send(Command::SetSourceSheet(on));
@@ -1218,11 +1316,24 @@ impl App {
             let state = if on { "켜짐" } else { "꺼짐" };
             self.note(&format!("⚙ 엑셀 출처 표시 시트 추가: {state}"));
         }
+        if tick(ui, self.config.log_file, MENU_SETTINGS[6], false).clicked() {
+            self.config.log_file = !self.config.log_file;
+            self.save_config();
+            if self.config.log_file {
+                if let Some(dir) = self.config_path.parent() {
+                    self.log.save_to(dir.to_path_buf());
+                }
+                self.note("⚙ 로그 파일 저장: 켜짐");
+            } else {
+                self.note("⚙ 로그 파일 저장: 꺼짐");
+                self.log.stop_saving();
+            }
+        }
         // 원본: 인증키가 없으면 켤 수 없다
         let autostart = self.config.autostart && self.has_key();
         let has_key = self.has_key();
         let toggled = ui
-            .add_enabled_ui(has_key, |ui| tick(ui, autostart, MENU_SETTINGS[3], false))
+            .add_enabled_ui(has_key, |ui| tick(ui, autostart, MENU_SETTINGS[4], false))
             .inner
             .clicked();
         if toggled {
@@ -1617,6 +1728,7 @@ fn record_table(ui: &mut Ui, id: &str, title: &str, rows: &[Row]) {
 impl eframe::App for App {
     /// 그리지 않는 일. 창을 최소화하면 `ui`는 멈추고 이것만 불린다: 로그 시각과 절전 방지가 늦지 않게 (DBR D123)
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.log.check_file(Local::now().time());
         self.handle_updates();
         self.handle_vault();
     }
@@ -1639,6 +1751,9 @@ impl eframe::App for App {
             && (self.recording() || (self.ready && self.has_key()))
         {
             self.toggle_record();
+        }
+        if ui.input_mut(|i| i.consume_shortcut(&HELP_KEY)) && self.help.is_none() {
+            self.help = Some(Help::Manual(0));
         }
         if ui.input_mut(|i| i.consume_shortcut(&FOLDER_KEY))
             && let Some(path) = self.live.clone()
@@ -1728,6 +1843,48 @@ impl eframe::App for App {
         self.send(Command::Quit);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
+        }
+        // 끝낼 때의 저장 결과까지 로그 파일에 남긴다
+        while let Ok(update) = self.updates.try_recv() {
+            self.log.update(Local::now().time(), &update);
+        }
+        self.log.stop_saving();
+    }
+}
+
+/// 다시 분석 결과 알림 (DBR D108)
+fn reanalyzed_text(src: &Path, result: &Result<Done, ReanalyzeError>) -> String {
+    let name = |p: &Path| p.file_name().unwrap_or_default().display().to_string();
+    match result {
+        Ok(done) => {
+            let count = done.analysis.as_ref().ok().copied().flatten();
+            let judged = if count.is_some() {
+                crate::log::illegal_text(count)
+            } else {
+                // 불법이 없다는 뜻이 아님을 알린다 (D021)
+                "불법 판정 없음: 운행 횟수와 교대를 모두 넣은 노선만 판정합니다.".to_owned()
+            };
+            format!(
+                "다시 분석한 파일을 만들었습니다.\n{}\n{}",
+                name(&done.path),
+                judged.trim()
+            )
+        }
+        Err(e) => format!("다시 분석하지 못했습니다.\n{}: {e}", name(src)),
+    }
+}
+
+/// 창에서 정한 (노선, 운행 횟수, 교대)를 규칙에 넣는다. 횟수 0이면 지운다. 창에 없던 노선의 값은 남는다 (D023)
+fn put_rules(rules: &mut Vec<(String, (usize, usize))>, rows: Vec<(String, usize, usize)>) {
+    for (name, trips, shift) in rows {
+        let at = rules.iter().position(|(n, _)| *n == name);
+        match (at, trips) {
+            (Some(i), 0) => {
+                rules.remove(i);
+            }
+            (Some(i), _) => rules[i].1 = (trips, shift),
+            (None, 0) => {}
+            (None, _) => rules.push((name, (trips, shift))),
         }
     }
 }
@@ -2029,6 +2186,46 @@ mod tests {
         }
         // F11에서 더한 것: 시스템 기본 테마, 단축키 목록
         assert!(themes.contains(&"시스템 기본") && MENU_HELP.contains(&"단축키"));
+    }
+
+    #[test]
+    fn app_rules_of_unlisted_routes_stay() {
+        // 창에는 목록의 노선만 있다: 목록에서 뺀 143의 값은 [확인]해도 남는다 (D023)
+        let mut rules = vec![("143".to_owned(), (4, 2)), ("650".to_owned(), (5, 3))];
+        let row = |n: &str, t, s| (n.to_owned(), t, s);
+        put_rules(
+            &mut rules,
+            vec![row("650", 6, 3), row("9401", 5, 2), row("6630", 0, 0)],
+        );
+        assert_eq!(
+            rules,
+            [
+                ("143".into(), (4, 2)),
+                ("650".into(), (6, 3)),
+                ("9401".into(), (5, 2))
+            ]
+        );
+        put_rules(&mut rules, vec![row("650", 0, 0)]);
+        assert_eq!(rules, [("143".into(), (4, 2)), ("9401".into(), (5, 2))]);
+    }
+
+    #[test]
+    fn app_reanalyzed_notice_says_when_nothing_was_judged() {
+        let text = |analysis| {
+            let path = PathBuf::from("a_완료_v2.xlsx");
+            reanalyzed_text(
+                Path::new("a.xlsx"),
+                &Ok(Done {
+                    path,
+                    analysis: Ok(analysis),
+                }),
+            )
+        };
+        assert!(
+            text(Some((3, 2)))
+                .ends_with("a_완료_v2.xlsx\n(불법: 여객자동차법 3회 · 근로기준법 2건)")
+        );
+        assert!(text(None).ends_with("운행 횟수와 교대를 모두 넣은 노선만 판정합니다."));
     }
 
     #[test]
@@ -2372,6 +2569,14 @@ mod tests {
             ..idle
         };
         assert_eq!(booked.line(t(9, 0, 0)).0, "○ 시작 예약 2026-12-11 10:30");
+        let span = Status {
+            stop_at: Some(t(23, 0, 0)),
+            ..booked
+        };
+        assert_eq!(
+            span.line(t(9, 0, 0)).0,
+            "○ 시작 예약 2026-12-11 10:30 · 중지 예약 2026-12-11 23:00"
+        );
         let first = Status {
             recording: true,
             ..idle
