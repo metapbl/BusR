@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -658,8 +657,10 @@ fn day_completes_at_three_when_closing_is_unknown() {
     assert_eq!(rows(&done[0]), 2);
 }
 
+#[cfg(windows)]
 #[test]
 fn failed_completion_is_retried_after_ten_minutes() {
+    use std::os::windows::fs::OpenOptionsExt;
     let server = Server::start();
     one_route(&server, true);
     let mut rig = Rig::new(&server, "day_retry");
