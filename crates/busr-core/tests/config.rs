@@ -221,12 +221,39 @@ fn config_save_new_file_round_trip() {
         favorites: vec![
             serde_json::from_str(r#"{"route_id": "100100100", "name": "650"}"#).unwrap(),
         ],
+        rules: vec![("N13상계".into(), (4, 2)), ("9401".into(), (5, 0))],
     };
     c.save(&path).unwrap();
     assert_eq!(Config::load(&path), c);
     let text = fs::read_to_string(&path).unwrap();
     assert!(!text.contains("[keys]"), "[keys]를 새로 만들지 않음");
-    assert!(!text.contains("route_rules"), "운행 횟수 설정 없음");
+    assert!(text.contains("N13상계 = 4,2"));
+}
+
+#[test]
+fn config_rules_keep_good_lines_and_removed_routes() {
+    let path = temp_dir("config-rules").join("Seoul_Bus_Config.ini");
+    let ini = "[routes]\nselected = 1:650\n\n[route_rules]\n650 = 5, 3\n9401 = x,2\n143 = 4\n6630 = 6,3\n";
+    fs::write(&path, ini).unwrap();
+    let mut c = Config::load(&path);
+    let rule = |n: &str, v| (n.to_owned(), v);
+    let want = [
+        rule("650", (5, 3)),
+        rule("143", (4, 0)),
+        rule("6630", (6, 3)),
+    ];
+    assert_eq!(c.rules, want, "틀린 줄만 버린다");
+    // 노선을 목록에서 빼도 값은 남는다 (D023)
+    c.selected.clear();
+    c.save(&path).unwrap();
+    assert_eq!(Config::load(&path).rules, want);
+    c.rules.clear();
+    c.save(&path).unwrap();
+    assert_eq!(Config::load(&path).rules, []);
+    // 넣은 적이 없으면 섹션도 만들지 않는다
+    fs::remove_file(&path).unwrap();
+    Config::default().save(&path).unwrap();
+    assert!(!fs::read_to_string(&path).unwrap().contains("route_rules"));
 }
 
 #[test]

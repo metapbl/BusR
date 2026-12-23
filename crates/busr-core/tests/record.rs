@@ -3,8 +3,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use busr_core::analyze::RouteRules;
 use busr_core::record::{Recorder, SaveError};
-use busr_core::xlsx::{Record, SOURCE_SHEET, Source, column_widths, read_done};
+use busr_core::xlsx::{
+    CRITERIA_SHEET, Record, RouteInfo, SOURCE_SHEET, Source, column_widths, read_done,
+};
 use calamine::{Data, FillPattern, Reader, Xlsx, open_workbook};
 use chrono::NaiveDateTime;
 
@@ -150,7 +153,7 @@ fn record_rollover_matches_python() {
     rec.save(at("2026-12-09 10:00:00")).unwrap();
 
     let done = rec
-        .rollover(at("2026-12-09 10:00:05"))
+        .rollover(at("2026-12-09 10:00:05"), &RouteRules::new())
         .unwrap()
         .unwrap()
         .path;
@@ -162,21 +165,33 @@ fn record_rollover_matches_python() {
         rec.live_path(),
         dir.join("운행기록_간선_650_20261209_100005.xlsx")
     );
-    // 원자료 탭은 파이썬판 완료 파일의 날짜 시트와 같고 이름만 다르다, 뒤에 노선 분석 탭 (DBR D092)
+    // 원자료 탭은 파이썬판 완료 파일의 날짜 시트와 같고 이름만 다르다, 앞에 노선 분석 탭·맨 뒤 출처 (DBR D092, DBR D101)
     let mut got = sheets(&done);
     let tabs: Vec<&str> = got.iter().map(|s| s.0.as_str()).collect();
     assert_eq!(
         tabs,
-        [SOURCE_SHEET, "2026-12-08 전체데이터(시간순)", "650", "9401"]
+        [
+            "650",
+            "9401",
+            "2026-12-08 전체데이터(시간순)",
+            CRITERIA_SHEET,
+            SOURCE_SHEET
+        ]
     );
-    got.truncate(2);
+    got.drain(..2);
+    got.retain(|s| s.0 != CRITERIA_SHEET);
+    got.reverse();
     got[1].0 = "2026-12-08".into();
     assert_eq!(got, sheets(&fixture("live/done.xlsx")));
     assert_eq!(
         sheets(rec.live_path()),
         sheets(&fixture("live/live_empty.xlsx"))
     );
-    assert!(rec.rollover(at("2026-12-09 10:00:10")).unwrap().is_none());
+    assert!(
+        rec.rollover(at("2026-12-09 10:00:10"), &RouteRules::new())
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -202,8 +217,8 @@ fn record_two_windows_same_routes_same_second_keep_both_files() {
     assert_eq!(read_done(b.live_path()).unwrap().0, [record(RECORDS[1])]);
 
     let next = at("2026-12-09 10:00:05");
-    let done_a = a.rollover(next).unwrap().unwrap().path;
-    let done_b = b.rollover(next).unwrap().unwrap().path;
+    let done_a = a.rollover(next, &RouteRules::new()).unwrap().unwrap().path;
+    let done_b = b.rollover(next, &RouteRules::new()).unwrap().unwrap().path;
     assert_eq!(done_a, dir.join("운행기록_간선_650_외1_20261208_완료.xlsx"));
     assert_eq!(
         done_b,
@@ -241,7 +256,11 @@ fn record_rollover_leaves_other_windows_live_file() {
     let before = fs::read(a.live_path()).unwrap();
     let mut b = Recorder::new(&dir, "간선_650", start, None);
     b.push(record(RECORDS[0]));
-    let done = b.rollover(at("2026-12-09 10:00:05")).unwrap().unwrap().path;
+    let done = b
+        .rollover(at("2026-12-09 10:00:05"), &RouteRules::new())
+        .unwrap()
+        .unwrap()
+        .path;
     assert_eq!(read_done(&done).unwrap().0, [record(RECORDS[0])]);
     assert_eq!(fs::read(a.live_path()).unwrap(), before);
 }
@@ -283,7 +302,7 @@ fn record_rollover_never_overwrites_done() {
     rec.push(record(RECORDS[0]));
     rec.save(at("2026-12-09 10:00:00")).unwrap();
     let done = rec
-        .rollover(at("2026-12-09 10:00:05"))
+        .rollover(at("2026-12-09 10:00:05"), &RouteRules::new())
         .unwrap()
         .unwrap()
         .path;
@@ -300,12 +319,12 @@ fn record_rollover_without_live_file_keeps_past_days_only() {
         rec.push(record(r));
     }
     let done = rec
-        .rollover(at("2026-12-09 10:00:00"))
+        .rollover(at("2026-12-09 10:00:00"), &RouteRules::new())
         .unwrap()
         .unwrap()
         .path;
     assert_eq!(done, dir.join("운행기록_간선_650_20261208_완료.xlsx"));
-    assert_eq!(names(&done)[0], "2026-12-08 전체데이터(시간순)");
+    assert!(names(&done).contains(&"2026-12-08 전체데이터(시간순)".to_owned()));
     assert_eq!(rec.records(), [record(RECORDS[3])]);
     rec.save(at("2026-12-09 10:00:00")).unwrap();
     assert_eq!(names(rec.live_path()), ["2026-12-09"]);
@@ -340,7 +359,7 @@ fn record_observed_sheet_follows_business_day() {
     // 영업일이 바뀌는 갱신에서 닫힌 도착 누락은 아직 저장 전이다
     rec.push_observed(obs("2026-12-09 02:59:00"));
     let done = rec
-        .rollover(at("2026-12-09 10:00:00"))
+        .rollover(at("2026-12-09 10:00:00"), &RouteRules::new())
         .unwrap()
         .unwrap()
         .path;
@@ -360,7 +379,13 @@ fn record_observed_sheet_follows_business_day() {
     );
     assert_eq!(
         names(&done),
-        ["2026-12-08 전체데이터(시간순)", "누락 관찰", "650", "9401"]
+        [
+            "650",
+            "9401",
+            "2026-12-08 전체데이터(시간순)",
+            "누락 관찰",
+            CRITERIA_SHEET
+        ]
     );
     assert_eq!(observed(rec.live_path()), ["2026-12-09 03:20:00"]);
     // 관찰 탭은 정류소 머리글만 다르다 (DBR D107)
@@ -369,6 +394,53 @@ fn record_observed_sheet_follows_business_day() {
     assert_eq!(head("누락 관찰"), "마지막으로 탐지된 정류소이름(번호)");
     assert_eq!(head("2026-12-09"), "정류소이름(번호)");
     assert!(!rec.unsaved());
+}
+
+#[test]
+fn record_stop_column_fits_korean_text() {
+    // 한글은 2칸으로 잰다: 38자(한글 19자) → 한글 2칸 57 + 여유 4 = 61 (원본 덧셈 38 + 15 = 53보다 넓다)
+    let dir = temp_dir("record-stop-width");
+    let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 10:00:00"), None);
+    rec.push(record(RECORDS[3]));
+    rec.push_observed(record([
+        "2026-12-09 10:00:00",
+        "종점도착 누락",
+        "창경궁.서울대학교병원 (01002) · 14번째 정류소 · 기록 중지",
+        "650",
+        "서울74사1234",
+    ]));
+    rec.save(at("2026-12-09 10:00:00")).unwrap();
+    let widths = column_widths(rec.live_path(), "누락 관찰").unwrap();
+    let (_, width) = widths.into_iter().find(|(c, _)| *c == 2).unwrap();
+    assert!((width - 61.0).abs() < 1e-9);
+}
+
+#[test]
+fn record_rollover_uses_rules_and_route_info() {
+    let dir = temp_dir("record-rules");
+    let mut rec = Recorder::new(&dir, "간선_650", at("2026-12-09 02:00:00"), None);
+    for r in &RECORDS[..3] {
+        rec.push(record(*r));
+    }
+    let info = RouteInfo {
+        kind: "간선".into(),
+        stops: 97,
+        ..RouteInfo::default()
+    };
+    rec.info.insert("650".into(), info);
+    let rules = RouteRules::from([("650".into(), (5, 3))]);
+    let done = rec
+        .rollover(at("2026-12-09 03:00:30"), &rules)
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.analysis.unwrap(), Some((0, 0)), "바퀴 수 미달뿐");
+    let all = sheets(&done.path);
+    let cell = |sheet: &str, r: usize, c: usize| {
+        all.iter().find(|(n, ..)| n == sheet).unwrap().1[r][c].clone()
+    };
+    assert_eq!(cell("650", 1, 1), "간선");
+    assert_eq!(cell("650", 2, 2), "97개");
+    assert_eq!(cell("9401", 2, 2), "", "정보가 없는 노선은 빈칸");
 }
 
 #[test]
@@ -394,11 +466,20 @@ fn record_rollover_writes_one_day_file() {
     rec.save(at("2026-12-09 02:00:00")).unwrap();
     let live = rec.live_path().to_owned();
     rec.push(record(RECORDS[3]));
-    let done = rec.rollover(at("2026-12-09 03:00:30")).unwrap().unwrap();
-    assert!(done.analysis.is_ok());
+    let done = rec
+        .rollover(at("2026-12-09 03:00:30"), &RouteRules::new())
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.analysis.unwrap(), None, "운행 횟수를 넣은 노선 없음");
     assert_eq!(
         names(&done.path),
-        [SOURCE_SHEET, "2026-12-08 전체데이터(시간순)", "650", "9401"]
+        [
+            "650",
+            "9401",
+            "2026-12-08 전체데이터(시간순)",
+            CRITERIA_SHEET,
+            SOURCE_SHEET
+        ]
     );
     // 분석 탭은 기록으로 읽지 않는다
     assert_eq!(read_done(&done.path).unwrap().0.len(), 3);
@@ -435,7 +516,10 @@ fn record_rollover_analysis_failure_keeps_raw_tabs() {
         });
     }
     rec.save(at("2026-12-09 02:00:00")).unwrap();
-    let done = rec.rollover(at("2026-12-09 03:00:30")).unwrap().unwrap();
+    let done = rec
+        .rollover(at("2026-12-09 03:00:30"), &RouteRules::new())
+        .unwrap()
+        .unwrap();
     assert!(done.analysis.is_err());
     assert_eq!(names(&done.path), ["2026-12-08 전체데이터(시간순)"]);
     assert_eq!(read_done(&done.path).unwrap().0.len(), 3);
@@ -485,12 +569,15 @@ fn record_rollover_rename_failure_retries_next_time() {
     rec.save(at("2026-12-09 10:00:00")).unwrap();
     let live = rec.live_path().to_owned();
     let guard = lock(&live);
-    assert!(rec.rollover(at("2026-12-09 10:00:05")).is_err());
+    assert!(
+        rec.rollover(at("2026-12-09 10:00:05"), &RouteRules::new())
+            .is_err()
+    );
     assert_eq!(rec.live_path(), live);
     assert_eq!(rec.records().len(), 1);
     drop(guard);
     let done = rec
-        .rollover(at("2026-12-09 10:00:10"))
+        .rollover(at("2026-12-09 10:00:10"), &RouteRules::new())
         .unwrap()
         .unwrap()
         .path;

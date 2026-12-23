@@ -41,6 +41,8 @@ pub struct Config {
     pub refresh_interval: u64,
     /// `[routes] selected` — 고른 노선 (노선ID, 노선명), 고른 순서대로 (D014, 첫 노선이 파일 이름 태그 D012)
     pub selected: Vec<(String, String)>,
+    /// `[route_rules]` — 노선명별 (하루 운행 횟수, 교대 회차), 0은 없음. 목록에서 뺀 노선 것도 남긴다 (D023)
+    pub rules: Vec<(String, (usize, usize))>,
     /// `[options] theme` (DBR D061)
     pub theme: Theme,
     /// `[favorites] data` — 즐겨찾기 항목(`route_id`·`name`·`type` 등 원본 검색 결과 칸, 모르는 칸도 그대로)
@@ -54,6 +56,7 @@ impl Default for Config {
             source_sheet: true,
             refresh_interval: DEFAULT_INTERVAL,
             selected: Vec::new(),
+            rules: Vec::new(),
             theme: Theme::System,
             favorites: Vec::new(),
         }
@@ -86,6 +89,7 @@ impl From<io::Error> for ConfigError {
 
 impl Config {
     /// 원본처럼 파일이 없거나 형식이 틀리면 기본값, 값 하나가 틀리면 그 값만 기본값.
+    /// `[route_rules]`는 틀린 줄만 버린다.
     #[must_use]
     pub fn load(path: &Path) -> Self {
         let mut c = Self::default();
@@ -115,6 +119,12 @@ impl Config {
                 && !rnm.is_empty()
             {
                 upsert(&mut c.selected, rid, rnm.to_owned());
+            }
+        }
+        for (name, v) in doc.section("route_rules").into_iter().flatten() {
+            let (trips, shift) = v.split_once(',').unwrap_or((v, "0"));
+            if let (Ok(trips), Ok(shift)) = (trips.trim().parse(), shift.trim().parse()) {
+                c.rules.push((name.clone(), (trips, shift)));
             }
         }
         c.favorites = favorites(&doc).unwrap_or_default();
@@ -147,6 +157,13 @@ impl Config {
             .map(|(rid, rnm)| format!("{rid}:{rnm}"))
             .collect();
         doc.set("routes", "selected", selected.join(","));
+        if !self.rules.is_empty() || doc.section("route_rules").is_some() {
+            *doc.section_mut("route_rules") = self
+                .rules
+                .iter()
+                .map(|(name, (t, s))| (name.clone(), format!("{t},{s}")))
+                .collect();
+        }
         // 바뀌었을 때만 쓴다: 그대로면 파이썬판이 쓴 글자를 두고, 없거나 깨졌는데 비어 있으면 원래 글자를 지우지 않는다(원본은 빈 목록으로 덮음)
         let old = favorites(&doc);
         if old.as_ref() != Some(&self.favorites) && !(old.is_none() && self.favorites.is_empty()) {

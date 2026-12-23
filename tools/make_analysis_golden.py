@@ -1,4 +1,5 @@
-"""분석 기준 파일(골든) 생성: 서울버스운행분석기 v1.0의 분석 함수를 화면 없이 불러 _분석완료를 만든다 (계획 1 작업 6, D004).
+"""분석 기준 파일(골든) 생성: 서울버스운행분석기 v1.0의 분석 함수를 화면 없이 불러 _분석완료를,
+대진여객운행분석기 v2.4에 시험용 운행 횟수·교대(RULES)를 주어 _판정완료를 만든다 (D020, D021).
 
 사용 (BusR 폴더에서, .venv 파이썬으로):
     .venv\\Scripts\\python.exe tools\\make_analysis_golden.py
@@ -10,8 +11,9 @@
   두 날짜가 달라도 v1.0은 날짜를 보지 않고 노선·차량·시각으로만 나누므로 노선 탭의 셀·조건부 서식은 노선별로 따로 낸 것과 같다
   (열 폭만 첫 파일 데이터 탭의 것을 모든 노선 탭에 쓴다). 합친 데이터 탭의 열 폭은 파이썬판 기록 프로그램
   v1.24의 `_axs`로 다시 정한다(두 노선이 든 파일을 그 프로그램이 썼다면 가졌을 폭)
-- 출력: crates/busr-core/tests/fixtures/analysis/ 에 입력 `*_완료.xlsx`와 결과 `*_분석완료.xlsx`
-- 분석기 경로: ../서울버스운행분석기v1.0.py (BUS 폴더). 다르면 환경 변수 BUSR_ANALYZER로 지정
+- 출력: crates/busr-core/tests/fixtures/analysis/ 에 입력 `*_완료.xlsx`와 결과 `*_분석완료.xlsx`(v1.0), `*_판정완료.xlsx`(v2.4)
+- v2.4가 센 불법 횟수는 화면에 찍는다 (tests/analyze.rs의 JUDGED에 적는 값)
+- 분석기 경로: BUS 폴더의 ../서울버스운행분석기v1.0.py, ../대진여객운행분석기v2.4.py. 다르면 환경 변수 BUSR_ANALYZER, DBR_ANALYZER로 지정
 - 같은 입력으로 두 번 만들어 셀 값·수식·서식·열 폭·조건부 서식이 같은지 확인하고, 다르면 실패한다
 """
 
@@ -32,6 +34,9 @@ DATA = os.path.join(BUS, "Data", "임시")
 FIXTURES = os.path.join(ROOT, "crates", "busr-core", "tests", "fixtures", "analysis")
 RECORDER = os.path.join(ROOT, "Seoul_Bus_Drive_Recorder_v1_23.py")
 ANALYZER = os.environ.get("BUSR_ANALYZER", os.path.join(BUS, "서울버스운행분석기v1.0.py"))
+JUDGE = os.environ.get("DBR_ANALYZER", os.path.join(BUS, "대진여객운행분석기v2.4.py"))
+# 시험용 (하루 운행 횟수, 교대 회차). 실제 값이 아니라 기준과 같은·모자라는·넘는 차량이 모두 나오게 고른 값
+RULES = {"650": (5, 3), "9401": (5, 2)}
 
 # 650 평일·토·일, 9401 평일 (계획 1 정할 것 4)
 SOURCES = [
@@ -49,10 +54,10 @@ MERGED = {
 }
 
 
-def load_analyzer():
+def load_analyzer(path):
     # 화면 라이브러리(tkinterdnd2)는 분석에 쓰이지 않으므로 빈 모듈로 대신한다
     sys.modules.setdefault("tkinterdnd2", types.SimpleNamespace(DND_FILES=None, TkinterDnD=None))
-    spec = importlib.util.spec_from_file_location("analyzer_v10", ANALYZER)
+    spec = importlib.util.spec_from_file_location("analyzer", path)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -145,7 +150,10 @@ def snapshot(path):
 
 
 def main():
-    app = load_analyzer()
+    app = load_analyzer(ANALYZER)
+    judge = load_analyzer(JUDGE)
+    judge.TRIP_RULES = {route: [trips * 2, trips] for route, (trips, _) in RULES.items()}
+    judge.GYODAE_LIMITS = {route: shift * 2 + 1 for route, (_, shift) in RULES.items()}
     if os.path.isdir(FIXTURES):
         shutil.rmtree(FIXTURES)
     os.makedirs(FIXTURES)
@@ -155,15 +163,16 @@ def main():
     for name, (first, second) in MERGED.items():
         merge(os.path.join(FIXTURES, first), os.path.join(FIXTURES, second), os.path.join(FIXTURES, name))
     for src in sorted(glob.glob(os.path.join(FIXTURES, "*_완료.xlsx"))):
-        dst = src.replace("_완료.xlsx", "_분석완료.xlsx")
-        with tempfile.TemporaryDirectory() as tmp:
-            again = os.path.join(tmp, "again.xlsx")
-            app.process_excel(src, dst)
-            app.process_excel(src, again)
-            if snapshot(dst) != snapshot(again):
-                sys.exit(f"같은 입력인데 결과가 다릅니다: {os.path.basename(src)}")
-        tabs = load_workbook(dst, read_only=True).sheetnames
-        print(f"OK {os.path.basename(dst)} 탭 {tabs} (두 번 만들어 같음)")
+        for analyzer, tail in ((app, "_분석완료.xlsx"), (judge, "_판정완료.xlsx")):
+            dst = src.replace("_완료.xlsx", tail)
+            with tempfile.TemporaryDirectory() as tmp:
+                again = os.path.join(tmp, "again.xlsx")
+                result = analyzer.process_excel(src, dst)
+                analyzer.process_excel(src, again)
+                if snapshot(dst) != snapshot(again):
+                    sys.exit(f"같은 입력인데 결과가 다릅니다: {os.path.basename(dst)}")
+            tabs = load_workbook(dst, read_only=True).sheetnames
+            print(f"OK {os.path.basename(dst)} 탭 {tabs} 결과 {result} (두 번 만들어 같음)")
 
 
 if __name__ == "__main__":

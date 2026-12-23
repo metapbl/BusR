@@ -12,13 +12,13 @@ use std::time::Duration;
 
 use chrono::{NaiveDateTime, TimeDelta};
 
-use crate::analyze::AnalyzeError;
+use crate::analyze::{AnalyzeError, RouteRules};
 use crate::api::{Client, KeyCheck};
 use crate::config::{Config, ConfigError};
 use crate::day::file_tag;
-use crate::judge::{Event, Judge};
+use crate::judge::{Event, Judge, Stop, type_label};
 use crate::record::{Recorder, SaveError};
-use crate::xlsx::Source;
+use crate::xlsx::{RouteInfo, Source};
 
 /// 화면 → 작업 스레드. 인증키를 실을 수 있어 `Debug`를 두지 않는다.
 pub enum Command {
@@ -50,6 +50,8 @@ pub enum Command {
     SetInterval(u64),
     /// 엑셀 출처 표시 시트. 다음 저장부터 (DBR 원본 【6-25】, busr 원본은 옵션 없이 늘 씀)
     SetSourceSheet(bool),
+    /// 노선별 운행 횟수·교대 회차. 다음 분석부터
+    SetRules(RouteRules),
     /// 시작 예약 시각, `None`이면 취소 (원본 【6-26】【6-27】)
     ScheduleStart(Option<NaiveDateTime>),
     /// 중지 예약 시각, `None`이면 취소 (원본 【6-28】【6-29】)
@@ -86,11 +88,12 @@ pub enum Update {
     Stopped,
     SaveFailed(SaveError),
     /// 완료 전환 (원본 "완료 전환: {파일}") 뒤 새 실시간 파일 ("실시간 기록파일 변경").
-    /// `analysis`: `_완료`에 노선 분석 탭을 넣었는가, 실패면 원자료 탭만 (DBR D092)
+    /// `analysis`: `_완료`에 넣은 노선 분석 탭의 불법 횟수(여객자동차법, 근로기준법), 판정한 노선이 없으면 `None`,
+    /// 실패면 원자료 탭만 (DBR D092, D021)
     Completed {
         done: PathBuf,
         live: PathBuf,
-        analysis: Result<(), AnalyzeError>,
+        analysis: Result<Option<(usize, usize)>, AnalyzeError>,
     },
     /// 완료 전환 실패. 다음 저장 때 다시 시도한다 (DBR D047)
     CompleteFailed(io::Error),
@@ -141,6 +144,7 @@ pub struct Settings {
     pub program: String,
     pub interval: u64,
     pub source_sheet: bool,
+    pub rules: RouteRules,
 }
 
 pub type Clock = Box<dyn Fn() -> NaiveDateTime + Send>;
@@ -254,6 +258,7 @@ impl Session {
             }
             Command::SetInterval(v) => self.settings.interval = v,
             Command::SetSourceSheet(on) => self.settings.source_sheet = on,
+            Command::SetRules(rules) => self.settings.rules = rules,
             Command::ScheduleStart(at) => self.start_at = at,
             Command::ScheduleStop(at) => self.stop_at = at,
             Command::SaveConfig(path, config) => {
@@ -411,7 +416,8 @@ impl Session {
     /// 원본 【6-40】【6-42】: 완료 전환 뒤 저장.
     fn auto_save(&mut self, recorder: &mut Recorder, now: NaiveDateTime) {
         recorder.source = self.source();
-        match recorder.rollover(now) {
+        recorder.info = self.route_info();
+        match recorder.rollover(now, &self.settings.rules) {
             Ok(Some(done)) => self.send(Update::Completed {
                 done: done.path,
                 live: recorder.live_path().to_owned(),
@@ -432,6 +438,25 @@ impl Session {
         self.settings.source_sheet.then(|| Source {
             program: self.settings.program.clone(),
         })
+    }
+
+    /// 노선 분석 탭 노선 정보: 탭 이름(노선 이름 앞 31자) → 지금 판정이 가진 노선 값 (DBR D103)
+    fn route_info(&self) -> HashMap<String, RouteInfo> {
+        let stop = |s: &Stop| format!("{} ({})", s.name, s.ars);
+        self.judge
+            .routes()
+            .iter()
+            .map(|r| {
+                let info = RouteInfo {
+                    kind: type_label(&r.rtype).to_owned(),
+                    length: r.length.clone(),
+                    stops: r.stations.len(),
+                    first: stop(r.first_stop()),
+                    last: stop(r.last_stop()),
+                };
+                (r.name.chars().take(31).collect(), info)
+            })
+            .collect()
     }
 
     /// 갱신 주기. 시각 계산이 넘치지 않게 하루로 자른다 (원본은 주기에 상한이 없지만 하루 넘는 주기는 쓰지 않는다).

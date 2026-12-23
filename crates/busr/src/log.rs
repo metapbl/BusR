@@ -43,7 +43,10 @@ pub fn lines(update: &Update) -> Vec<String> {
         } => vec![
             format!("[파일] 완료 전환: {}", file_name(done)),
             match analysis {
-                Ok(()) => "[분석] 노선 분석 탭 추가".to_owned(),
+                Ok(None) => "[분석] 노선 분석 탭 추가".to_owned(),
+                Ok(Some((trips, shifts))) => format!(
+                    "[분석] 노선 분석 탭 추가 (불법: 여객자동차법 {trips}회 · 근로기준법 {shifts}건)"
+                ),
                 Err(e) => format!("[경고] 분석 실패: {e} → 완료 파일에는 원자료만 남습니다."),
             },
             format!("[파일] 실시간 기록파일 변경: {}", file_name(live)),
@@ -180,7 +183,7 @@ mod tests {
     use std::collections::HashMap;
     use std::path::PathBuf;
 
-    use busr_core::analyze::analyze;
+    use busr_core::analyze::{RouteRules, analyze};
     use busr_core::judge::Route;
     use busr_core::record::Recorder;
     use busr_core::xlsx::Record;
@@ -205,7 +208,7 @@ mod tests {
         let write_error = Recorder::new(&missing, "간선_650", now, None)
             .save(now)
             .expect_err("없는 폴더");
-        let analyze_error = analyze(Vec::new(), &[]).expect_err("빈 기록");
+        let analyze_error = analyze(Vec::new(), &[], &RouteRules::new()).expect_err("빈 기록");
         let mut route = Route::default();
         route.name = "110A고려대".into();
         route.corp = "영인운수".into();
@@ -261,7 +264,7 @@ mod tests {
             Update::Completed {
                 done: PathBuf::from("운행기록_간선_650_20261208_완료.xlsx"),
                 live: PathBuf::from("운행기록_간선_650_20261209_030000.xlsx"),
-                analysis: Ok(()),
+                analysis: Ok(Some((3, 2))),
             },
             Update::CompleteFailed(std::io::Error::other("사용 중")),
             Update::Completed {
@@ -342,7 +345,7 @@ mod tests {
             all[17],
             [
                 "[파일] 완료 전환: 운행기록_간선_650_20261208_완료.xlsx",
-                "[분석] 노선 분석 탭 추가",
+                "[분석] 노선 분석 탭 추가 (불법: 여객자동차법 3회 · 근로기준법 2건)",
                 "[파일] 실시간 기록파일 변경: 운행기록_간선_650_20261209_030000.xlsx",
             ]
         );
@@ -354,7 +357,7 @@ mod tests {
             all[19],
             [
                 "[파일] 완료 전환: x_완료.xlsx",
-                "[경고] 분석 실패: 원본 엑셀에 데이터가 한 건도 없습니다. → 완료 파일에는 원자료만 남습니다.",
+                "[경고] 분석 실패: 원본 엑셀에 정해진 조건에 맞는 데이터가 한 건도 없습니다. → 완료 파일에는 원자료만 남습니다.",
                 "[파일] 실시간 기록파일 변경: y.xlsx",
             ]
         );

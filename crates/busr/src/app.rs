@@ -354,6 +354,7 @@ impl App {
                 program: format!("Seoul_Bus_Drive_Recorder v{}", env!("CARGO_PKG_VERSION")),
                 interval: config.refresh_interval,
                 source_sheet: config.source_sheet,
+                rules: config.rules.iter().cloned().collect(),
             },
             Box::new(|| Local::now().naive_local()),
             Box::new(move |u| {

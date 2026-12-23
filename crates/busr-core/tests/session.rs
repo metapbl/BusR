@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use busr_core::analyze::RouteRules;
 use busr_core::api::{Client, TIMEOUT};
 use busr_core::judge::Event;
 use busr_core::session::{Command, Session, Settings, Update};
@@ -190,6 +191,7 @@ impl Rig {
                 program: "Seoul_Bus_Drive_Recorder 시험".into(),
                 interval: 25,
                 source_sheet: false,
+                rules: RouteRules::new(),
             },
             Box::new(move || *c.lock().expect("시계")),
             Box::new(move |u| tx.send(u).expect("알림")),
@@ -501,6 +503,7 @@ fn runs_on_its_own_thread() {
             program: String::new(),
             interval: 25,
             source_sheet: false,
+            rules: RouteRules::new(),
         },
         Box::new(|| at(10, 0)),
         Box::new(move |u| {
@@ -696,4 +699,35 @@ fn failed_completion_is_retried_after_ten_minutes() {
     rig.set(three + TimeDelta::minutes(20));
     rig.session.poll();
     assert_eq!(completed(rig.take()).len(), 1);
+}
+
+#[test]
+fn rules_and_route_info_reach_the_done_file() {
+    let server = Server::start();
+    one_route(&server, true);
+    let mut rig = Rig::new(&server, "rules");
+    rig.start();
+    rig.session.poll(); // 서울1 운행시작
+    let rules = RouteRules::from([("가".into(), (2, 1))]);
+    rig.session.command(Command::SetRules(rules));
+    rig.set(at(23, 0) + TimeDelta::hours(4));
+    rig.session.poll();
+    let (done, analysis) = rig
+        .take()
+        .into_iter()
+        .find_map(|u| {
+            if let Update::Completed { done, analysis, .. } = u {
+                Some((done, analysis))
+            } else {
+                None
+            }
+        })
+        .expect("완료 전환");
+    assert_eq!(analysis.expect("분석"), Some((0, 0)));
+    let mut wb: Xlsx<_> = open_workbook(&done).expect("완료 파일");
+    let tab = wb.worksheet_range("가").expect("노선 탭");
+    let cell = |r, c| tab.get_value((r, c)).map(ToString::to_string);
+    assert_eq!(cell(2, 2).as_deref(), Some("3개"));
+    assert_eq!(cell(2, 3).as_deref(), Some("A (01001)"));
+    assert_eq!(cell(2, 5).as_deref(), Some("C (01003)"));
 }

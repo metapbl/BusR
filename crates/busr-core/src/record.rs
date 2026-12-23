@@ -5,7 +5,7 @@
 //! 실시간·완료 파일 이름은 빈 파일로 먼저 차지한다([`claim`]): 같은 폴더에서 여러 창이 같은 노선을 같은 초에 기록해도
 //! 서로의 파일을 덮어쓰지 않는다 (D005).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 
 use chrono::{NaiveDate, NaiveDateTime};
 
-use crate::analyze::{Analysis, AnalyzeError, analyze};
+use crate::analyze::{Analysis, AnalyzeError, Form, RouteRules, analyze};
 use crate::day::{business_day, business_day_of, claim, done_stem, live_stem};
-use crate::xlsx::{Record, Source, write_live};
+use crate::xlsx::{Record, RouteInfo, Source, write_live};
 
 #[derive(Debug)]
 pub enum SaveError {
@@ -47,8 +47,8 @@ impl std::error::Error for SaveError {
 #[derive(Debug)]
 pub struct Done {
     pub path: PathBuf,
-    /// 노선 분석 탭을 넣었는가. 분석이 실패하면 원자료 탭만 썼다
-    pub analysis: Result<(), AnalyzeError>,
+    /// 노선 분석 탭의 불법 횟수 ([`Analysis::counts`]). 분석이 실패하면 원자료 탭만 썼다
+    pub analysis: Result<Option<(usize, usize)>, AnalyzeError>,
 }
 
 /// 기록과 실시간 파일. 기록은 저장에 실패해도 메모리에 남아 다음 저장 때 함께 쓴다 (DBR D047).
@@ -68,6 +68,8 @@ pub struct Recorder {
     saved: usize,
     /// 출처 시트 (옵션을 끄면 `None`, 다음 저장부터 반영)
     pub source: Option<Source>,
+    /// 노선 탭 이름(노선 이름 앞 31자) → `_완료` 노선 탭 맨 위 노선 정보 (DBR D101)
+    pub info: HashMap<String, RouteInfo>,
     /// 오늘 영업일의 운행이 모두 끝났다: 오늘 기록도 `_완료`로 넘긴다 (DBR D109)
     pub day_over: bool,
 }
@@ -87,6 +89,7 @@ impl Recorder {
             observed: Vec::new(),
             saved: 0,
             source,
+            info: HashMap::new(),
             day_over: false,
         }
     }
@@ -137,12 +140,12 @@ impl Recorder {
     }
 
     /// 지난 영업일([`day_over`](Self::day_over)면 오늘도) 기록이 있으면 `_완료` 한 파일을 만들고 새 실시간 파일로 넘어간다 (원본 【6-42】, DBR D092).
-    /// `_완료`: 출처, `YYYY-MM-DD 전체데이터(시간순)`, 누락 관찰, 노선 분석 탭. 분석이 실패하면 원자료 탭만.
+    /// `_완료`: 출처, `YYYY-MM-DD 전체데이터(시간순)`, 누락 관찰, 노선 분석 탭(`rules`). 분석이 실패하면 원자료 탭만.
     /// 다 쓴 뒤 실시간 파일을 지운다. 이어서 [`save`](Self::save)를 불러 새 실시간 파일을 만든다.
     ///
     /// # Errors
     /// 실시간 파일이 열려 있어 옮기지 못함, 쓰기·이름 바꾸기 실패. 아무것도 바꾸지 않으므로 다음 저장 때 다시 시도한다 (DBR D047).
-    pub fn rollover(&mut self, now: NaiveDateTime) -> io::Result<Option<Done>> {
+    pub fn rollover(&mut self, now: NaiveDateTime, rules: &RouteRules) -> io::Result<Option<Done>> {
         let new = self.past_days(now);
         let Some(&last) = new.last() else {
             return Ok(None);
@@ -154,7 +157,16 @@ impl Recorder {
         let analysis = analyze(
             records.iter().map(|&r| r.clone()).collect(),
             &observed.iter().map(|&r| r.clone()).collect::<Vec<_>>(),
-        );
+            rules,
+        )
+        .map(|mut a| {
+            // 바퀴당 한 행과 노선 정보 (DBR D103)
+            a.form = Form::Trips;
+            for s in &mut a.sheets {
+                s.info = self.info.get(&s.name).cloned();
+            }
+            a
+        });
         // 실시간 파일을 먼저 옆으로 옮긴다: 엑셀이 열고 있으면 여기서 실패해 아무것도 바꾸지 않는다
         let name = self.live.file_name().unwrap_or_default().to_string_lossy();
         let aside = self.dir.join(format!("~완료전환_{name}"));
@@ -192,7 +204,7 @@ impl Recorder {
         self.saved = usize::MAX; // 새 실시간 파일은 기록이 없어도 만든다 (원본: 빈 오늘 시트)
         Ok(Some(Done {
             path: done,
-            analysis: analysis.map(|_| ()),
+            analysis: analysis.map(|a| a.counts()),
         }))
     }
 
