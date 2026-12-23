@@ -1,0 +1,113 @@
+# macOS에서 테스트와 한 줄 설치를 확인한다 (DBR 계획 3 작업 4). vmtest를 푸시하면 돈다
+# 진짜 인증키는 넣지 않는다. 기록은 VMware에서 확인한다.
+name: macOS
+on:
+  push:
+    branches: [vmtest]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 테스트
+        # 건너뛰는 8개는 실제 운행기록(fixtures/analysis/·judge/, git 제외)을 읽는다. 사용자 PC에서 돌린다
+        run: >-
+          cargo test --workspace --locked --no-fail-fast --
+          --skip analyze_format_matches_v24_golden
+          --skip analyze_values_match_v24_golden
+          --skip only_routes_with_trips_and_shift_are_judged
+          --skip replay_matches_python
+          --skip trip_tab_has_date_route_info_and_one_row_per_trip
+          --skip trip_tab_without_rules_has_no_judgement_columns
+          --skip trips_agree_with_v24_on_golden_days
+          --skip trips_match_v10_golden
+
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      RAW: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install_mac.sh
+    steps:
+      - name: 한 줄 설치 (시간과 임시 폴더 크기를 잰다)
+        run: |
+          (while sleep 5; do du -sk "${TMPDIR:-/tmp}"/busr.* 2>/dev/null || true; done >"$RUNNER_TEMP/size.txt") &
+          sampler=$!
+          start=$SECONDS
+          curl -fsSL "$RAW" | BUSR_REF="$GITHUB_SHA" /bin/bash
+          echo "걸린 시간: $((SECONDS - start))초"
+          kill "$sampler"
+          echo "임시 폴더 최대: $(($(sort -n "$RUNNER_TEMP/size.txt" | tail -n 1 | cut -f 1) / 1024))MB"
+          ls -A "${TMPDIR:-/tmp}" | grep '^busr\.' && exit 1 || true
+
+      - name: 앱이 10초 동안 꺼지지 않는지, 화면 캡처
+        run: |
+          app="$HOME/서울시내버스 운행기록/서울시내버스 운행기록.app"
+          sleep 10
+          screencapture -x "$RUNNER_TEMP/screen.png"
+          pgrep -fl Contents/MacOS/Seoul_Bus_Drive_Recorder
+          codesign --verify --strict "$app"
+          plutil -lint "$app/Contents/Info.plist"
+          file "$app/Contents/MacOS/"*
+          ls -lA "$HOME/서울시내버스 운행기록"
+          ls -l /System/Library/Fonts/SFNS.ttf /System/Library/Fonts/AppleSDGothicNeo.ttc
+
+      - name: 켜져 있으면 막고, 끄면 다시 설치되고, 기록은 남는지
+        run: |
+          dir="$HOME/서울시내버스 운행기록"
+          echo 기록 >"$dir/시험기록.xlsx"
+          if curl -fsSL "$RAW" | BUSR_REF="$GITHUB_SHA" /bin/bash; then
+            echo "켜져 있는데 설치됨"; exit 1
+          fi
+          pkill -f Contents/MacOS/Seoul_Bus_Drive_Recorder
+          sleep 3
+          # 이전 판이 저장한 키를 새 판이 만난 상태: 새 앱을 허용하지 않은 가짜 키를 넣어 둔다
+          security add-generic-password -s Seoul_Bus_Drive_Recorder -a main -w "$(printf 'a%.0s' {1..64})" -T /usr/bin/true
+          curl -fsSL "$RAW" | BUSR_REF="$GITHUB_SHA" /bin/bash
+          sleep 10
+          screencapture -x "$RUNNER_TEMP/keychain.png"
+          pgrep -fl Contents/MacOS/Seoul_Bus_Drive_Recorder
+          security delete-generic-password -s Seoul_Bus_Drive_Recorder -a main >/dev/null
+          grep -q 기록 "$dir/시험기록.xlsx"
+          ls -lA "$dir"
+
+      - name: 실패하면 원인 보기
+        if: failure()
+        run: |
+          app="$HOME/서울시내버스 운행기록/서울시내버스 운행기록.app"
+          ps -axo pid,command | grep '[S]eoul_Bus' || echo "켜져 있지 않음"
+          pgrep -fl "$app/Contents/MacOS/" || echo "한글 경로로는 못 찾음"
+          for f in "$HOME"/Library/Logs/DiagnosticReports/Seoul_Bus*; do
+            [ -f "$f" ] && head -c 6000 "$f"
+          done
+          RUST_BACKTRACE=1 "$app/Contents/MacOS/Seoul_Bus_Drive_Recorder" &
+          pid=$!
+          sleep 10
+          kill "$pid" || wait "$pid" || echo "직접 실행 종료 코드 $?"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screen-${{ matrix.os }}
+          path: ${{ runner.temp }}/*.png
+          if-no-files-found: ignore

@@ -1912,7 +1912,7 @@ impl eframe::App for App {
     }
 
     /// 원본 【6-49】: 마지막 저장, 분석이 끝나기를 기다린다.
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.send(Command::Quit);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();

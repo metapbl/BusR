@@ -34,6 +34,8 @@ fn main() -> eframe::Result {
         viewport = viewport.with_icon(icon);
     }
     let mut options = eframe::NativeOptions {
+        // VMware 시험용: Metal이 없어 OpenGL로 그린다 (DBR D121)
+        renderer: eframe::Renderer::Glow,
         viewport,
         // 창 위치·크기: eframe이 모니터 목록에 맞춰 복원한다 (화면 밖이면 안으로, DBR D061 수정)
         persist_window: true,
