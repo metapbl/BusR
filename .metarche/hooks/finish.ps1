@@ -7,12 +7,16 @@ $ErrorActionPreference = 'SilentlyContinue'
 $finish = @(
     'cargo clippy --workspace --all-targets --config build.warnings="deny"'
 )
-$limit = 2   # most times the same failure blocks; past that the marker is removed so the next turn (even a question) is not blocked
-$data = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$limit = 2   # most times failures block before a pass, whichever check fails; past that the marker is removed so the next turn (even a question) is not blocked
+# The input is UTF-8. [Console]::In would read it with the console code page (CP949 etc.) and break the JSON.
+$data = [IO.StreamReader]::new([Console]::OpenStandardInput()).ReadToEnd() | ConvertFrom-Json
 $cwd = if ($data.cwd) { $data.cwd } else { (Get-Location).Path }
 # Project root: Claude Code sets CLAUDE_PROJECT_DIR; otherwise the git root of the session folder.
 $root = if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { git -C $cwd rev-parse --show-toplevel 2>$null }
 if (-not $root) { $root = $cwd }
+# When a Claude Code session enters a worktree, CLAUDE_PROJECT_DIR stays on the main checkout and only cwd moves.
+$main = $root
+if ($cwd.Replace('\', '/') -match '^.+/\.claude/worktrees/[^/]+') { $root = $Matches[0] }
 $mark = Join-Path $root '.metarche/.unchecked'   # hidden on macOS and Linux, so removing it needs -Force
 if (-not (Test-Path $mark)) { exit 0 }
 if (-not $finish) { Remove-Item -Force $mark; exit 0 }
@@ -20,8 +24,10 @@ Set-Location $root
 $failed = foreach ($cmd in $finish) {
     $exe, $rest = -split $cmd
     $args_ = @($rest | Where-Object { $_ })
-    if (-not (Get-Command $exe)) { "[metarche] check tool not found: $exe. Install it or remove it from .metarche/hooks/finish.ps1."; continue }
-    $out = & $exe @args_ 2>&1
+    # A worktree has no untracked tools such as venv/, so fall back to the main checkout's.
+    $tool = @($exe, (Join-Path $main $exe)) | Where-Object { Get-Command $_ } | Select-Object -First 1
+    if (-not $tool) { "[metarche] check tool not found: $exe. Install it or remove it from .metarche/hooks/finish.ps1."; continue }
+    $out = & $tool @args_ 2>&1
     if ($LASTEXITCODE -ne 0) { "[metarche] end-of-turn check failed: $cmd"; $out | Select-Object -Last 40 }
 }
 if (-not $failed) { Remove-Item -Force $mark; exit 0 }

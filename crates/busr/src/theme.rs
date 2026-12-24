@@ -1,4 +1,4 @@
-// Arche Light/Dark theme 2.1.1 for Rust. Copyright (c) 2026 metapbl. MIT License.
+// Arche Light/Dark theme 2.1.3 for Rust. Copyright (c) 2026 metapbl. MIT License.
 // Values only: pure code with no OS calls, std only. The app reads the system colors and paints its controls.
 // `derive` computes the same colors as the PySide6 theme's `derive` for the same input.
 #![allow(dead_code, reason = "an app uses only part of the theme")]

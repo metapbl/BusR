@@ -1030,7 +1030,7 @@ fn arrival_table(ui: &mut Ui, map: &RouteMap, placed: &[Placed]) {
         let widths: Vec<f32> = std::iter::once(160.0 * k)
             .chain(cols.iter().map(|_| ARRIVAL_W * k))
             .collect();
-        let head = std::iter::once(RichText::new("종점 도착 예정 버스 번호").strong())
+        let head = std::iter::once(crate::app::bold("종점 도착 예정 버스 번호"))
             .chain(cols.iter().map(|&i| {
                 let bus = &map.buses[placed[i].index];
                 let name = if is_last(bus) {
@@ -1038,17 +1038,17 @@ fn arrival_table(ui: &mut Ui, map: &RouteMap, placed: &[Placed]) {
                 } else {
                     car(bus)
                 };
-                RichText::new(name).strong()
+                crate::app::bold(name)
             }))
             .collect();
-        crate::app::table_row(ui, 26.0, &widths, head, true, false);
-        let times = std::iter::once(RichText::new("종점 도착까지 남은 시간").strong())
+        crate::app::table_row(ui, 26.0 * k, &widths, head, true, false);
+        let times = std::iter::once(crate::app::bold("종점 도착까지 남은 시간"))
             .chain(
                 cols.iter()
                     .map(|&i| RichText::new(remain(map.secs[placed[i].index]))),
             )
             .collect();
-        crate::app::table_row(ui, 26.0, &widths, times, false, false);
+        crate::app::table_row(ui, 26.0 * k, &widths, times, false, false);
     });
 }
 
