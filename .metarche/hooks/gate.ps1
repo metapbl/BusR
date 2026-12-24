@@ -2,7 +2,8 @@
 # Works for Claude Code (Edit/Write/NotebookEdit: tool_input.file_path) and Codex (apply_patch: paths inside tool_input.command).
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-$data = [Console]::In.ReadToEnd() | ConvertFrom-Json
+# The input is UTF-8. [Console]::In would read it with the console code page (CP949 etc.) and break the JSON.
+$data = [IO.StreamReader]::new([Console]::OpenStandardInput()).ReadToEnd() | ConvertFrom-Json
 $cwd = if ($data.cwd) { $data.cwd } else { (Get-Location).Path }
 # Project root: Claude Code sets CLAUDE_PROJECT_DIR; otherwise the git root of the session folder.
 $root = if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { git -C $cwd rev-parse --show-toplevel 2>$null }
@@ -13,6 +14,7 @@ $prd = Join-Path $root 'docs/PRD.md'
 if (-not (Test-Path $prd)) { exit 0 }
 # '상태:' is the marker used by projects created before the English skill (upgrade U7 migrates it).
 if ((Get-Content $prd -Encoding utf8 -TotalCount 5) -match '(Status|상태):\s*approved') { exit 0 }
+if (-not $data) { [Console]::Error.WriteLine('[metarche] PRD not approved, and the hook input could not be read, so the edit is blocked.'); exit 2 }
 $ti = $data.tool_input
 $paths = @($ti.file_path, $ti.notebook_path) | Where-Object { $_ }
 if ($ti.command -and $data.tool_name -eq 'apply_patch') {

@@ -7,8 +7,8 @@ use eframe::egui::{
     RichText, ScrollArea, Sense, Stroke, TextEdit, TextStyle, Ui,
 };
 
-use crate::app::{table_row, text_k, tick_box};
-use crate::dialogs::{cancelled, keyed, modal, title_bar};
+use crate::app::{bold, table_row, text_k, tick_box};
+use crate::dialogs::{cancelled, keyed, modal, set_width, title_bar};
 use crate::map::{route_color, type_label};
 
 /// [노선 추가 (N)]
@@ -157,7 +157,7 @@ impl SearchDialog {
         let response = modal(ctx, "search_dialog").show(ctx, |ui| {
             let k = text_k(ui);
             let screen = ctx.content_rect().size();
-            ui.set_width((900.0 * k).min(screen.x - 60.0));
+            set_width(ui, 900.0);
             if title_bar(ui, "노선 검색") {
                 action = SearchAction::Close;
             }
@@ -180,7 +180,7 @@ impl SearchDialog {
             };
             table(ui, Table::Results, &self.rows, results_h, &mut self.cur);
             ui.add_space(4.0);
-            ui.strong("★ 즐겨찾기 노선");
+            ui.label(bold("★ 즐겨찾기 노선"));
             let fav_h = row_h * FAVORITE_ROWS;
             table(ui, Table::Favorites, favorites, fav_h, &mut self.cur);
             if let Some(row) = flip {
@@ -351,7 +351,7 @@ fn route_table(
         // 오른쪽 끝은 스크롤 막대 자리
         let usable = ui.available_width() - ui.spacing().scroll.bar_width - 4.0;
         let widths = COLUMNS.map(|(_, w)| usable * w / total);
-        let head = COLUMNS.map(|(t, _)| RichText::new(t).strong());
+        let head = COLUMNS.map(|(t, _)| bold(t));
         table_row(ui, row_h, &widths, head.to_vec(), true, false);
         ScrollArea::vertical()
             .id_salt(table == Table::Results)
@@ -550,6 +550,11 @@ mod tests {
                 texts: Vec::new(),
                 time: 0.0,
             };
+            let mut fonts = egui::FontDefinitions::default();
+            let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+            let bold = egui::FontFamily::Name("bold".into());
+            fonts.families.insert(bold, regular);
+            rig.ctx.set_fonts(fonts);
             rig.idle();
             // 가장 작은 창에서도 단추 줄까지 다 보인다
             let bottom = rig.at("닫기", 0).y;

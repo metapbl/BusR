@@ -8,36 +8,43 @@ $ErrorActionPreference = 'SilentlyContinue'
 $checks = @{
     '.rs' = @('rustfmt --check --edition 2024')
 }
-$data = [Console]::In.ReadToEnd() | ConvertFrom-Json
+# The input is UTF-8. [Console]::In would read it with the console code page (CP949 etc.) and break the JSON.
+$data = [IO.StreamReader]::new([Console]::OpenStandardInput()).ReadToEnd() | ConvertFrom-Json
 $cwd = if ($data.cwd) { $data.cwd } else { (Get-Location).Path }
 # Project root: Claude Code sets CLAUDE_PROJECT_DIR; otherwise the git root of the session folder.
 $root = if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { git -C $cwd rev-parse --show-toplevel 2>$null }
 if (-not $root) { $root = $cwd }
 # git reports the resolved root (macOS: /private/var/...) while cwd may use a symlink (/var/...); rebuild cwd on git's root.
 elseif (-not $env:CLAUDE_PROJECT_DIR) { $cwd = Join-Path $root (git -C $cwd rev-parse --show-prefix 2>$null) }
+# When a Claude Code session enters a worktree, CLAUDE_PROJECT_DIR stays on the main checkout and only cwd moves.
+$main = $root
+if ($cwd.Replace('\', '/') -match '^.+/\.claude/worktrees/[^/]+') { $root = $Matches[0] }
 $ti = $data.tool_input
 $paths = @($ti.file_path, $ti.notebook_path) | Where-Object { $_ }
 if ($ti.command -and $data.tool_name -eq 'apply_patch') {
-    $paths += [regex]::Matches([string]$ti.command, '(?m)^\*\*\* (?:(?:Add|Update) File|Move to): (.+?)\s*$') | ForEach-Object { $_.Groups[1].Value }
+    $paths += [regex]::Matches([string]$ti.command, '(?m)^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$') | ForEach-Object { $_.Groups[1].Value }
 }
-$base = [IO.Path]::GetFullPath($root).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
-$files = foreach ($p in $paths) {
+$base = [IO.Path]::GetFullPath($main).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+$touched = foreach ($p in $paths) {
     $full = [IO.Path]::GetFullPath($p, $cwd)
-    if ($full.StartsWith($base, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path $full)) { $full }
+    if ($full.StartsWith($base, [StringComparison]::OrdinalIgnoreCase)) { $full }
 }
-if (-not $files) { exit 0 }
+if (-not $touched) { exit 0 }
 # Mark the turn so the end-of-turn check (finish.ps1) runs. Leave an existing marker alone: it holds finish's block count.
 # Files changed by shell commands never reach this hook.
 $mark = Join-Path $root '.metarche/.unchecked'
 if (-not (Test-Path $mark)) { New-Item -ItemType File -Force $mark | Out-Null }
 Set-Location $root
-$failed = foreach ($full in $files) {
+$failed = foreach ($full in $touched) {
+    if (-not (Test-Path -LiteralPath $full)) { continue }   # deleted: nothing to check here, but finish.ps1 still runs
     foreach ($cmd in @($checks[[IO.Path]::GetExtension($full)])) {
         if (-not $cmd) { continue }
         $exe, $rest = -split $cmd
         $args_ = @($rest | Where-Object { $_ })   # a single argument arrives as a string and would splat into characters
-        if (-not (Get-Command $exe)) { "[metarche] check tool not found: $exe. Install it or remove it from .metarche/hooks/check.ps1."; continue }
-        $out = & $exe @args_ $full 2>&1
+        # A worktree has no untracked tools such as venv/, so fall back to the main checkout's.
+        $tool = @($exe, (Join-Path $main $exe)) | Where-Object { Get-Command $_ } | Select-Object -First 1
+        if (-not $tool) { "[metarche] check tool not found: $exe. Install it or remove it from .metarche/hooks/check.ps1."; continue }
+        $out = & $tool @args_ $full 2>&1
         if ($LASTEXITCODE -ne 0) { "[metarche] check failed: $cmd $full"; $out | Select-Object -First 30 }
     }
 }

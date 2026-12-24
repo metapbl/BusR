@@ -2,7 +2,8 @@
 # Claude Code and Codex both add plain stdout from a SessionStart hook to the context.
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-$data = [Console]::In.ReadToEnd() | ConvertFrom-Json
+# The input is UTF-8. [Console]::In would read it with the console code page (CP949 etc.) and break the JSON.
+$data = [IO.StreamReader]::new([Console]::OpenStandardInput()).ReadToEnd() | ConvertFrom-Json
 $cwd = if ($data.cwd) { $data.cwd } else { (Get-Location).Path }
 # Project root: Claude Code sets CLAUDE_PROJECT_DIR; otherwise the git root of the session folder.
 $root = if ($env:CLAUDE_PROJECT_DIR) { $env:CLAUDE_PROJECT_DIR } else { git -C $cwd rev-parse --show-toplevel 2>$null }

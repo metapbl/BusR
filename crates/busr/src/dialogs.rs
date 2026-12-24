@@ -9,10 +9,16 @@ use busr_core::api::{BASE_URL, Endpoint};
 use chrono::{Local, NaiveDate, NaiveDateTime};
 use eframe::egui::{
     self, Align, Align2, Button, DragValue, Grid, Id, Key, Layout, Modal, ModalResponse, Rect,
-    Sense, TextEdit, TextStyle, Ui, Vec2,
+    Sense, TextEdit, TextStyle, Ui, UiBuilder, Vec2,
 };
 
+use crate::app::bold;
 use crate::keys::{Keys, valid_key};
+
+/// 창 안쪽 여백
+const MARGIN: f32 = 16.0;
+/// 인증키 받는 방법 (README의 절)
+const KEY_GUIDE: &str = "https://github.com/metapbl/BusR#-%EC%9D%B8%EC%A6%9D%ED%82%A4-%EB%B0%9C%EA%B8%89-%EB%B0%8F-open-api-%EC%82%AC%EC%9A%A9%EC%8B%A0%EC%B2%AD-%EB%B0%A9%EB%B2%95";
 
 /// 인증키 창의 상태 줄
 enum Status {
@@ -85,20 +91,10 @@ impl KeyDialog {
         let mut action = KeyAction::None;
         let busy = matches!(self.status, Status::Checking | Status::Saving);
         let response = modal(ctx, "key_dialog").show(ctx, |ui| {
-            ui.set_width(560.0 * crate::app::text_k(ui));
-            let row = ui.horizontal(|ui| {
-                heading(ui, "인증키 입력");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if close_button(ui) {
-                        action = KeyAction::Close;
-                    }
-                    ui.toggle_value(&mut self.show_keys, "보기");
-                })
-                .response
-                .rect
-            });
-            drag_to_move(ui, row.response.rect, row.inner);
-            ui.separator();
+            set_width(ui, 560.0);
+            if title_bar(ui, "인증키 입력") {
+                action = KeyAction::Close;
+            }
             let hide = !self.show_keys;
             for (label, text) in [
                 ("메인 인증키 (64자리, 필수)", &mut self.main),
@@ -113,6 +109,14 @@ impl KeyDialog {
                         .desired_width(f32::INFINITY),
                 );
             }
+            ui.horizontal(|ui| {
+                if crate::app::tick(ui, self.show_keys, "인증키 보이기", false).clicked() {
+                    self.show_keys = !self.show_keys;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.hyperlink_to("인증키 받는 방법", KEY_GUIDE);
+                });
+            });
             match &self.status {
                 Status::Idle => ui.label(""),
                 Status::Checking => ui.weak("인증키 검증 중..."),
@@ -146,15 +150,15 @@ impl KeyDialog {
                 }
                 ui.label("OS 보관소에 저장된 인증키를 삭제할까요?");
                 ui.label("삭제하면 인증키를 다시 입력할 때까지 기록을 시작할 수 없습니다.");
-                ui.horizontal(|ui| {
+                button_row(ui, |ui| {
+                    if ui.add(keyed("취소", "Esc")).clicked() {
+                        self.confirm_delete = false;
+                    }
+                    // 되돌릴 수 없는 [삭제]에는 Enter를 주지 않는다 (DBR D074)
                     if ui.button("삭제").clicked() {
                         self.confirm_delete = false;
                         self.status = Status::Saving;
                         action = KeyAction::Delete;
-                    }
-                    // 되돌릴 수 없는 [삭제]에는 Enter를 주지 않는다 (DBR D074)
-                    if ui.add(keyed("취소", "Esc")).clicked() {
-                        self.confirm_delete = false;
                     }
                 });
             });
@@ -212,14 +216,20 @@ pub fn check_schedule(
 /// 둘 중 하나만 있으면 판정하지 않으므로 받지 않는다 (D021)
 pub fn check_rules(rows: &[(String, usize, usize)]) -> Result<(), String> {
     for (name, trips, shift) in rows {
-        if (*trips == 0) != (*shift == 0) {
+        if *shift > 0 && *trips == 0 {
             return Err(format!(
-                "[{name}] 운행 횟수와 교대를 모두 입력하거나 둘 다 '없음'으로 두세요."
+                "[{name}] 교대 전 운행 횟수를 넣으려면 대당 1일 운행 횟수도 입력해주세요."
+            ));
+        }
+        // 교대가 없는 노선은 없다. 비워 두면 짧은 교대가 휴식 부족으로 불법이 된다 (DBR D133)
+        if *trips > 0 && *shift == 0 {
+            return Err(format!(
+                "[{name}] 교대 전 운행 횟수도 넣거나, 둘 다 '없음'으로 두세요."
             ));
         }
         if *shift > 0 && shift >= trips {
             return Err(format!(
-                "[{name}] 교대 회차는 하루 운행 횟수보다 작아야 합니다."
+                "[{name}] 교대 전 운행 횟수는 대당 1일 운행 횟수보다 작아야 합니다."
             ));
         }
     }
@@ -245,7 +255,20 @@ fn error_line(ui: &mut Ui, error: Option<&str>) {
 pub fn modal(ctx: &egui::Context, name: &str) -> Modal {
     let id = Id::unique(name);
     let offset = ctx.data(|d| d.get_temp::<Vec2>(offset_key(id)).unwrap_or_default());
-    Modal::new(id).area(Modal::default_area(id).anchor(Align2::CENTER_CENTER, offset))
+    Modal::new(id)
+        .area(Modal::default_area(id).anchor(Align2::CENTER_CENTER, offset))
+        .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(MARGIN))
+}
+
+/// 대화상자 폭: 글자 배율만큼 넓히되 화면을 넘지 않는다
+pub fn set_width(ui: &mut Ui, width: f32) {
+    let screen = ui.ctx().content_rect().width();
+    ui.set_width((width * crate::app::text_k(ui)).min(screen - 4.0 * MARGIN));
+}
+
+/// 다른 조작을 막는 대화상자가 떠 있는지
+pub fn modal_open(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.top_modal_layer().is_some())
 }
 
 /// 창이 옮겨진 양을 두는 곳 (창의 층 ID 기준)
@@ -321,10 +344,21 @@ fn ok_cancel(ui: &mut Ui, ok: &str, cancel: &str) -> Option<bool> {
     ok_cancel_if(ui, true, ok, cancel)
 }
 
+/// 창 맨 아래 단추 줄. 오른쪽 끝부터 놓는다
+pub fn button_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.add_space(8.0);
+    // 한 줄 높이로 묶는다: 남은 높이를 차지하면 앱 창을 줄여도 창이 줄지 않는다
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), add)
+            .inner
+    })
+    .inner
+}
+
 /// `ready`가 아니면 앞 단추를 잠근 [`ok_cancel`]
 fn ok_cancel_if(ui: &mut Ui, ready: bool, ok: &str, cancel: &str) -> Option<bool> {
     let mut pressed = None;
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    button_row(ui, |ui| {
         if ui.add(keyed(cancel, "Esc")).clicked() {
             pressed = Some(false);
         }
@@ -355,12 +389,16 @@ impl IntervalDialog {
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<u64> {
         let mut pressed = None;
         let response = modal(ctx, "interval_dialog").show(ctx, |ui| {
-            ui.set_width(300.0 * crate::app::text_k(ui));
+            set_width(ui, 300.0);
             if title_bar(ui, "갱신주기 설정") {
                 pressed = Some(false);
             }
             ui.label("갱신주기(초)를 입력하세요 (10초 이상):");
-            let edit = ui.add(TextEdit::singleline(&mut self.text).align(Align2::CENTER_CENTER));
+            let edit = ui.add(
+                TextEdit::singleline(&mut self.text)
+                    .desired_width(f32::INFINITY)
+                    .align(Align2::CENTER_CENTER),
+            );
             if std::mem::take(&mut self.focus) {
                 edit.request_focus();
             }
@@ -395,7 +433,7 @@ impl ReanalyzeDialog {
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<PathBuf> {
         let mut pressed = None;
         let response = modal(ctx, "reanalyze_dialog").show(ctx, |ui| {
-            ui.set_width(420.0 * crate::app::text_k(ui));
+            set_width(ui, 420.0);
             if title_bar(ui, "기록 파일 다시 분석") {
                 pressed = Some(false);
             }
@@ -490,7 +528,7 @@ impl ScheduleDialog {
         };
         let mut pressed = None;
         let response = modal(ctx, "schedule_dialog").show(ctx, |ui| {
-            ui.set_width(340.0 * crate::app::text_k(ui));
+            set_width(ui, 340.0);
             if title_bar(ui, title) {
                 pressed = Some(false);
             }
@@ -554,45 +592,52 @@ impl RulesDialog {
         Self { rows, error: None }
     }
 
+    fn grid(&mut self, ui: &mut Ui) {
+        let none = |v: f64, _| {
+            if v < 0.5 {
+                "없음".to_owned()
+            } else {
+                format!("{v}")
+            }
+        };
+        Grid::new("rules_grid")
+            .striped(true)
+            .num_columns(3)
+            .spacing([24.0, 6.0])
+            // 세 칸이 창 폭을 채운다
+            .min_col_width((ui.available_width() - 48.0) / 3.0)
+            .show(ui, |ui| {
+                ui.label(bold("노선"));
+                ui.label(bold("대당 1일 운행 횟수"));
+                ui.label(bold("교대 전 운행 횟수"));
+                ui.end_row();
+                for (name, trips, shift) in &mut self.rows {
+                    ui.label(name.as_str());
+                    ui.add(DragValue::new(trips).range(0..=50).custom_formatter(none));
+                    ui.add(DragValue::new(shift).range(0..=50).custom_formatter(none));
+                    ui.end_row();
+                }
+            });
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome<Vec<(String, usize, usize)>> {
         let mut pressed = None;
         let response = modal(ctx, "rules_dialog").show(ctx, |ui| {
-            ui.set_width(480.0 * crate::app::text_k(ui));
-            if title_bar(ui, "운행 횟수 · 교대 설정") {
+            set_width(ui, 480.0);
+            if title_bar(ui, "운행 횟수 · 교대 설정 (휴식시간 부족 여부 판정용)")
+            {
                 pressed = Some(false);
             }
-            ui.label("노선마다 하루 운행 횟수와 교대 시점(몇 회 운행 후 교대)을 입력하세요.");
-            ui.label("두 값을 모두 넣은 노선만 불법 판정을 합니다. 모르면 둘 다 '없음'으로 두세요.");
-            // 판정할 수 없는 노선 양해 (D021)
-            ui.weak("순번에 따라 운행 횟수나 교대 시점이 달라 하루 평균이 소수로 나오는 노선은 판정할 수 없습니다. 양해 바라며, 두 값을 '없음'으로 두세요.");
-            ui.add_space(4.0);
-            let none = |v: f64, _| {
-                if v < 0.5 {
-                    "없음".to_owned()
-                } else {
-                    format!("{v}")
-                }
-            };
-            // 목록에 노선이 많을 수 있다
+            // 글자가 크고 창이 작으면 제목과 단추를 남기고 가운데만 스크롤한다
+            // 노선이 많아 창이 꽉 차도 경고 줄이 들어갈 자리까지 남긴다 (DBR은 95)
+            let height = ui.ctx().content_rect().height() - 140.0 * crate::app::text_k(ui);
             egui::ScrollArea::vertical()
-                .max_height(320.0 * crate::app::text_k(ui))
+                .max_height(height)
+                .min_scrolled_height(height)
                 .show(ui, |ui| {
-            Grid::new("rules_grid")
-                .striped(true)
-                .num_columns(3)
-                .spacing([24.0, 6.0])
-                .show(ui, |ui| {
-                    ui.strong("노선");
-                    ui.strong("하루 운행 횟수");
-                    ui.strong("교대 (몇 회 운행 후)");
-                    ui.end_row();
-                    for (name, trips, shift) in &mut self.rows {
-                        ui.label(name.as_str());
-                        ui.add(DragValue::new(trips).range(0..=50).custom_formatter(none));
-                        ui.add(DragValue::new(shift).range(0..=50).custom_formatter(none));
-                        ui.end_row();
-                    }
-                });
+                    rules_guide(ui);
+                    ui.add_space(8.0);
+                    self.grid(ui);
                 });
             error_line(ui, self.error.as_deref());
             pressed = ok_cancel(ui, "확인", "취소").or(pressed);
@@ -612,6 +657,36 @@ impl RulesDialog {
     }
 }
 
+/// 운행 횟수·교대 창의 입력 안내. 낱말 중간에서 줄이 바뀌지 않게 짧은 줄로 나눈다.
+/// 모든 차의 횟수가 같은 노선만 판정한다 (DBR D133)
+fn rules_guide(ui: &mut Ui) {
+    ui.label("버스 한 대를 기준으로 입력하세요.");
+    let guide = [
+        ("대당 1일 운행 횟수", "한 대가 하루에 도는 횟수 (예: 6)"),
+        (
+            "교대 전 운행 횟수",
+            "그중 교대하기 전까지 도는 횟수 (예: 3)",
+        ),
+        (
+            "둘 다 '없음'",
+            "1일 운행 횟수나 교대 전 운행 횟수가 순번마다 다른 노선\n(예: 평균 1일 5.3회 운행, 평균 2.8회 운행 후 교대)\n이런 노선은 판정하지 않고 시각만 기록합니다.",
+        ),
+    ];
+    Grid::new("rules_guide")
+        .num_columns(2)
+        .spacing([16.0, 2.0])
+        .show(ui, |ui| {
+            for (name, what) in guide {
+                // 줄마다 한 행: 이름이 설명의 첫 줄과 나란하다
+                for (i, line) in what.lines().enumerate() {
+                    ui.label(bold(if i == 0 { name } else { "" }));
+                    ui.label(line);
+                    ui.end_row();
+                }
+            }
+        });
+}
+
 /// 예·아니오 확인 창 (원본 `QMessageBox.question`, 기본은 아니오). `Some(true)`: 예
 pub fn confirm(ctx: &egui::Context, title: &str, text: &str) -> Option<bool> {
     let mut answer = None;
@@ -621,7 +696,6 @@ pub fn confirm(ctx: &egui::Context, title: &str, text: &str) -> Option<bool> {
             answer = Some(false);
         }
         ui.label(text);
-        ui.add_space(4.0);
         answer = ok_cancel(ui, "예", "아니오").or(answer);
     });
     answer.or_else(|| cancelled(&response).then_some(false))
@@ -631,6 +705,15 @@ pub fn confirm(ctx: &egui::Context, title: &str, text: &str) -> Option<bool> {
 pub enum Span {
     Text(&'static str),
     Link(&'static str, &'static str),
+}
+
+impl Span {
+    /// 보이는 글자
+    fn text(&self) -> &'static str {
+        match self {
+            Text(t) | Link(t, _) => t,
+        }
+    }
 }
 
 use Span::{Link, Text};
@@ -757,6 +840,20 @@ fn spans(ui: &mut Ui, parts: &[Span]) {
 pub fn corner(ui: &mut Ui) {
     ui.spacing_mut().item_spacing.x = 0.0;
     ui.style_mut().override_text_style = Some(TextStyle::Small);
+    // 자리가 모자라면 메뉴를 덮지 않게 숨긴다: 같은 내용이 프로그램 정보 창에 있다 (DBR D132)
+    let text: String = CORNER.iter().map(Span::text).chain([CORNER_END]).collect();
+    let need = egui::WidgetText::from(text)
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            TextStyle::Small,
+        )
+        .size()
+        .x;
+    if need + 24.0 > ui.available_width() {
+        return;
+    }
     // 메뉴와 겨루지 않게 흐린 글자색, 링크는 링크 색 그대로 (DBR D091)
     let weak = ui.visuals().weak_text_color();
     ui.add_space(8.0);
@@ -778,7 +875,7 @@ pub fn program_info(
 ) -> bool {
     let mut licenses = false;
     let response = modal(ctx, "program_info").show(ctx, |ui| {
-        ui.set_width(660.0 * crate::app::text_k(ui));
+        set_width(ui, 660.0);
         let title = format!(
             "서울시내버스 노선 운행기록 수집 프로그램 v{}",
             env!("CARGO_PKG_VERSION")
@@ -815,7 +912,7 @@ pub fn program_info(
                 ui.label("이 프로그램은 MIT 라이선스로 배포됩니다.");
                 for (title, items) in &INFO {
                     ui.add_space(10.0);
-                    ui.strong(*title);
+                    ui.label(bold(*title));
                     for item in *items {
                         // "  · "로 시작하는 줄은 앞 항목에 딸린 줄 (원본 `<br>&nbsp;&nbsp;·`)
                         let sub = matches!(item.first(), Some(Text(t)) if t.starts_with("  ·"));
@@ -877,7 +974,7 @@ pub fn count(n: u32) -> String {
 pub fn api_status(ctx: &egui::Context, stats: Option<&([u32; 5], [u32; 5])>) -> bool {
     let mut open = true;
     let response = modal(ctx, "api_status").show(ctx, |ui| {
-        ui.set_width(750.0 * crate::app::text_k(ui));
+        set_width(ui, 750.0);
         if title_bar(ui, "API 현황") {
             open = false;
         }
@@ -886,26 +983,21 @@ pub fn api_status(ctx: &egui::Context, stats: Option<&([u32; 5], [u32; 5])>) -> 
                 ui.weak("불러오는 중...");
             }
             Some((today, yesterday)) => {
-                Grid::new("api_grid")
-                    .striped(true)
-                    .num_columns(4)
-                    .spacing([16.0, 6.0])
-                    .show(ui, |ui| {
-                        for head in ["구분", "API URL", "오늘", "어제"] {
-                            ui.strong(head);
-                        }
-                        ui.end_row();
-                        for (i, endpoint) in Endpoint::ALL.iter().enumerate() {
-                            ui.label(API_LABELS[i]);
-                            ui.label(format!("{BASE_URL}{}", endpoint.path()));
-                            ui.label(count(today[i]));
-                            ui.label(count(yesterday[i]));
-                            ui.end_row();
-                        }
-                    });
+                let k = crate::app::text_k(ui);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let widths = [226.0 * k, 72.0 * k, 72.0 * k];
+                let head = ["구분", "오늘", "어제", "API URL"].map(bold);
+                crate::app::table_row(ui, 26.0 * k, &widths, head.to_vec(), true, false);
+                for (i, endpoint) in Endpoint::ALL.iter().enumerate() {
+                    let url = format!("{BASE_URL}{}", endpoint.path());
+                    let row = [API_LABELS[i], &count(today[i]), &count(yesterday[i]), &url];
+                    let row = row.map(egui::RichText::new).to_vec();
+                    crate::app::table_row(ui, 26.0 * k, &widths, row, false, i % 2 == 1)
+                        .on_hover_text(url);
+                }
             }
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        button_row(ui, |ui| {
             if ui.add(keyed("닫기", "Esc")).clicked() {
                 open = false;
             }
@@ -914,7 +1006,8 @@ pub fn api_status(ctx: &egui::Context, stats: Option<&([u32; 5], [u32; 5])>) -> 
     open && !response.should_close()
 }
 
-/// 사용 설명 (DBR D116): `# 항목`, `## 제목`, `- 점 줄`, 그 밖은 문단. `` ` `` 사이는 굵게
+/// 사용 설명 (DBR D116): `# 항목`, `## 제목`, `- 점 줄`, `1. 순서 줄`, `| 칸 | 칸 |`(첫 줄은 머리글), 그 밖은 문단.
+/// `` ` `` 사이는 굵게 (DBR D132)
 const MANUAL: &str = include_str!("help.md");
 
 /// 사용 설명의 항목들: (이름, 줄들)
@@ -952,8 +1045,15 @@ fn paragraph(ui: &mut Ui, text: &str) {
 
 fn manual_line(ui: &mut Ui, line: &str) {
     if let Some(title) = line.strip_prefix("## ") {
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new(title).heading());
+        ui.label(bold(title).size(TextStyle::Body.resolve(ui.style()).size + 2.0));
+    } else if let Some((n, item)) = line
+        .split_once(". ")
+        .filter(|(n, _)| n.parse::<u8>().is_ok())
+    {
+        ui.horizontal_top(|ui| {
+            ui.label(bold(format!("{n}.")));
+            paragraph(ui, item);
+        });
     } else if let Some(item) = line.strip_prefix("- ") {
         ui.horizontal_top(|ui| {
             ui.label("•");
@@ -964,58 +1064,197 @@ fn manual_line(ui: &mut Ui, line: &str) {
     }
 }
 
-/// 사용 설명 창 (DBR D116). `section`: 고른 항목. 닫으면 `false`
+/// 두 칸 표. 첫 칸은 가장 긴 글에 맞추고(반을 넘지 않게) 둘째 칸이 남은 폭에서 줄을 바꾼다
+fn manual_table(ui: &mut Ui, rows: &[&str]) {
+    let rows: Vec<Vec<&str>> = rows
+        .iter()
+        .map(|r| r.trim_matches('|').split('|').map(str::trim).collect())
+        .collect();
+    let width = ui.available_width() - 16.0;
+    let first = rows
+        .iter()
+        .map(|cells| {
+            egui::WidgetText::from(bold(cells[0].replace('`', "")))
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    TextStyle::Body,
+                )
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max)
+        .min(width / 2.0 - 16.0);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (i, cells) in rows.iter().enumerate() {
+            let mut frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 5));
+            if i == 0 {
+                frame = frame.fill(ui.visuals().faint_bg_color);
+            }
+            let row = frame.show(ui, |ui| {
+                ui.set_width(width);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    for (cell, w) in cells.iter().zip([first, width - first - 16.0]) {
+                        ui.vertical(|ui| {
+                            ui.set_width(w);
+                            if i == 0 {
+                                ui.label(bold(*cell));
+                            } else {
+                                paragraph(ui, cell);
+                            }
+                        });
+                    }
+                });
+            });
+            let rect = row.response.rect;
+            let line = ui.visuals().widgets.noninteractive.bg_stroke;
+            ui.painter().hline(rect.x_range(), rect.bottom(), line);
+        }
+    });
+}
+
+/// 사용 설명의 한 항목
+fn manual_topic(ui: &mut Ui, lines: &[&str]) {
+    // 스크롤 칸은 바깥의 가로 배치를 물려받는다
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let mut rest = lines;
+        while let Some(line) = rest.first() {
+            if line.starts_with("## ") && rest.len() < lines.len() {
+                ui.add_space(12.0);
+            }
+            let table = rest.iter().take_while(|l| l.starts_with('|')).count();
+            if table > 0 {
+                manual_table(ui, &rest[..table]);
+            } else {
+                manual_line(ui, line);
+            }
+            rest = &rest[table.max(1)..];
+        }
+    });
+}
+
+/// 가장 긴 항목의 높이. 글자 배치가 무거우므로 폭이나 글자 크기가 바뀔 때만 잰다
+fn manual_height(ui: &mut Ui, sections: &[(&str, Vec<&str>)], width: f32, k: f32) -> f32 {
+    let id = Id::unique("manual_height");
+    if let Some((w, scale, height)) = ui.data(|d| d.get_temp::<(f32, f32, f32)>(id))
+        && (w, scale) == (width, k)
+    {
+        return height;
+    }
+    let mut height = 0.0_f32;
+    for (name, lines) in sections {
+        let area = Rect::from_min_size(ui.cursor().min, Vec2::new(width, 0.0));
+        let builder = UiBuilder::new().id_salt(name).max_rect(area).invisible();
+        let mut hidden = ui.new_child(builder);
+        manual_topic(&mut hidden, lines);
+        height = height.max(hidden.min_rect().height());
+    }
+    // 처음 열 때의 크기 재기에서는 줄이 다르게 접힌다
+    if !ui.is_sizing_pass() {
+        ui.data_mut(|d| d.insert_temp(id, (width, k, height)));
+    }
+    height
+}
+
+/// 사용 설명 창 (DBR D116). 본 화면을 막지 않는다 (DBR D131). `section`: 고른 항목. 닫으면 `false`
 pub fn manual(ctx: &egui::Context, section: &mut usize) -> bool {
     let mut open = true;
-    let response = modal(ctx, "manual").show(ctx, |ui| {
-        let k = crate::app::text_k(ui);
-        let screen = ctx.content_rect();
-        ui.set_width((780.0 * k).min(screen.width() * 0.9));
-        if title_bar(ui, "사용 설명") {
-            open = false;
-        }
-        let sections = manual_sections();
-        let height = screen.height() * 0.7;
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(160.0 * k);
-                for (i, (name, _)) in sections.iter().enumerate() {
-                    if ui.selectable_label(*section == i, *name).clicked() {
-                        *section = i;
-                    }
-                }
-            });
-            egui::ScrollArea::vertical()
-                .id_salt(*section)
-                .auto_shrink(false)
-                .max_height(height)
-                .min_scrolled_height(height)
-                .show(ui, |ui| {
-                    // 마우스 없이도 넘길 수 있게
-                    for (key, way) in [(Key::PageDown, -0.9), (Key::PageUp, 0.9)] {
-                        if ui.input(|i| i.key_pressed(key)) {
-                            ui.scroll_with_delta(Vec2::new(0.0, height * way));
-                        }
-                    }
-                    // 스크롤 칸은 바깥의 가로 배치를 물려받는다
+    let id = Id::unique("manual");
+    let offset = ctx.data(|d| d.get_temp::<Vec2>(offset_key(id)).unwrap_or_default());
+    let area = egui::Area::new(id).anchor(Align2::CENTER_CENTER, offset);
+    let opened = !ctx.memory(|m| m.areas().visible_last_frame(&area.layer()));
+    area.show(ctx, |ui| {
+        let frame = egui::Frame::popup(ui.style()).inner_margin(MARGIN);
+        frame.show(ui, |ui| {
+            let k = crate::app::text_k(ui);
+            let screen = ctx.content_rect();
+            set_width(ui, 820.0);
+            if title_bar(ui, "사용 설명") {
+                open = false;
+            }
+            let sections = manual_sections();
+            ui.horizontal_top(|ui| {
+                let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, MARGIN);
+                // 고르는 목록만 상자로 갈라 글과 구분한다
+                let visuals = ui.visuals();
+                let list = egui::Frame::new()
+                    .fill(visuals.extreme_bg_color)
+                    .stroke(visuals.window_stroke)
+                    .corner_radius(visuals.menu_corner_radius)
+                    .inner_margin(6.0);
+                let list = list.show(ui, |ui| {
                     ui.vertical(|ui| {
-                        for line in &sections[*section].1 {
-                            manual_line(ui, line);
-                        }
+                        ui.set_width(172.0 * k);
+                        manual_topics(ui, &sections, section, opened);
                     });
                 });
-        });
-        ui.separator();
-        // 한 줄 높이로 묶는다: 남은 높이를 차지하면 앱 창을 줄여도 이 창이 줄지 않는다
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let bar = ui.spacing().scroll.allocated_width();
+                let tallest = manual_height(ui, &sections, ui.available_width() - bar, k);
+                // 제목 줄과 [닫기] 줄의 몫을 뺀 화면 높이까지. 항목 목록보다 짧게는 하지 않는다
+                let height = tallest
+                    .min(screen.height() - 160.0 * k)
+                    .max(list.response.rect.height());
+                egui::ScrollArea::vertical()
+                    .id_salt(*section)
+                    .auto_shrink(false)
+                    .max_height(height)
+                    .min_scrolled_height(height)
+                    .show(ui, |ui| {
+                        // 마우스 없이도 넘길 수 있게
+                        for (key, way) in [(Key::PageDown, -0.9), (Key::PageUp, 0.9)] {
+                            if !modal_open(ctx) && ui.input(|i| i.key_pressed(key)) {
+                                ui.scroll_with_delta(Vec2::new(0.0, height * way));
+                            }
+                        }
+                        ui.spacing_mut().item_spacing.x = gap;
+                        manual_topic(ui, &sections[*section].1);
+                    });
+            });
+            button_row(ui, |ui| {
                 if ui.add(keyed("닫기", "Esc")).clicked() {
                     open = false;
                 }
             });
         });
     });
-    open && !response.should_close()
+    open
+}
+
+/// 항목 목록. 위·아래 화살표로도 고른다. `opened`: 이번에 열려 고른 항목에 초점을 둔다
+fn manual_topics(ui: &mut Ui, sections: &[(&str, Vec<&str>)], section: &mut usize, opened: bool) {
+    let topics: Vec<_> = sections
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| {
+            // 줄 전체를 누를 수 있게 폭을 채운다
+            let label = Button::selectable(*section == i, (*name, egui::Atom::grow()));
+            ui.add(label.min_size(Vec2::new(ui.available_width(), 0.0)))
+        })
+        .collect();
+    let mut pick = opened.then_some(*section);
+    for (i, topic) in topics.iter().enumerate() {
+        if topic.clicked() {
+            pick = Some(i);
+        }
+        if topic.has_focus() {
+            if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
+                pick = Some((i + 1).min(topics.len() - 1));
+            }
+            if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+                pick = Some(i.saturating_sub(1));
+            }
+        }
+    }
+    if let Some(i) = pick {
+        *section = i;
+        // egui도 화살표로 초점을 옮기므로 그것은 막는다
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        topics[i].request_focus();
+    }
 }
 
 /// 단축키 창 (DBR F11). (단축키, 하는 일). 닫으면 `false`
@@ -1030,12 +1269,12 @@ pub fn shortcuts(ctx: &egui::Context, keys: &[(String, &str)]) -> bool {
             .spacing([24.0, 6.0])
             .show(ui, |ui| {
                 for (key, what) in keys {
-                    ui.strong(key.as_str());
+                    ui.label(bold(key.as_str()));
                     ui.label(*what);
                     ui.end_row();
                 }
             });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        button_row(ui, |ui| {
             if ui.add(keyed("닫기", "Esc")).clicked() {
                 open = false;
             }
@@ -1130,16 +1369,31 @@ mod tests {
     }
 
     #[test]
-    fn dialogs_check_rules_needs_both_values() {
-        let check = |trips, shift| check_rules(&[("650".to_owned(), trips, shift)]);
-        assert_eq!(check(0, 0), Ok(()));
-        assert_eq!(check(5, 3), Ok(()));
-        let both = Err("[650] 운행 횟수와 교대를 모두 입력하거나 둘 다 '없음'으로 두세요.".into());
-        assert_eq!(check(5, 0), both);
-        assert_eq!(check(0, 3), both);
-        let less = Err("[650] 교대 회차는 하루 운행 횟수보다 작아야 합니다.".into());
-        assert_eq!(check(5, 5), less);
-        assert_eq!(check(3, 5), less);
+    fn dialogs_check_rules_needs_both_or_neither() {
+        let r = |rows: &[(&str, usize, usize)]| {
+            let rows: Vec<_> = rows
+                .iter()
+                .map(|(n, t, s)| ((*n).to_owned(), *t, *s))
+                .collect();
+            check_rules(&rows)
+        };
+        assert_eq!(r(&[("143", 6, 3), ("162", 0, 0)]), Ok(()));
+        assert_eq!(
+            r(&[("1162", 5, 0)]),
+            Err("[1162] 교대 전 운행 횟수도 넣거나, 둘 다 '없음'으로 두세요.".to_owned())
+        );
+        assert_eq!(
+            r(&[("143", 6, 3), ("162", 0, 2)]),
+            Err("[162] 교대 전 운행 횟수를 넣으려면 대당 1일 운행 횟수도 입력해주세요.".to_owned())
+        );
+        assert_eq!(
+            r(&[("143", 6, 6)]),
+            Err("[143] 교대 전 운행 횟수는 대당 1일 운행 횟수보다 작아야 합니다.".to_owned())
+        );
+        assert_eq!(
+            r(&[("143", 4, 7)]),
+            Err("[143] 교대 전 운행 횟수는 대당 1일 운행 횟수보다 작아야 합니다.".to_owned())
+        );
     }
 
     /// 확인 창에서 Tab을 `tabs`번 누르고 Enter: 답
@@ -1212,12 +1466,7 @@ mod tests {
     }
 
     fn plain(parts: &[Span]) -> String {
-        let text: String = parts
-            .iter()
-            .map(|p| match p {
-                Text(t) | Link(t, _) => *t,
-            })
-            .collect();
+        let text: String = parts.iter().map(Span::text).collect();
         normalize(&text)
     }
 
@@ -1278,17 +1527,77 @@ mod tests {
         use crate::app::{MENU_HELP, MENU_RECORD, MENU_SETTINGS, MENUS};
         let menus = [&MENUS[..], &MENU_RECORD, &MENU_SETTINGS, &MENU_HELP].concat();
         let sections = manual_sections();
-        assert_eq!(sections.len(), 8);
+        assert_eq!(sections.len(), 9);
         for (name, lines) in sections {
             assert!(!lines.is_empty(), "{name}");
             for line in lines {
                 assert_eq!(line.matches('`').count() % 2, 0, "{line}");
+                if line.starts_with('|') {
+                    // 두 칸 표
+                    assert_eq!(line.matches('|').count(), 3, "{line}");
+                }
                 for part in line.split('[').skip(1) {
                     let menu = part.split(']').next().unwrap_or_default();
                     assert!(menus.contains(&menu), "메뉴에 없음: [{menu}]");
                 }
             }
         }
+    }
+
+    /// 사용 설명 창을 `screen` 크기 화면에 열고 `keys`를 차례로 누른다: 고른 항목, 창 자리
+    fn manual_after(screen: Vec2, keys: &[Key]) -> (usize, Rect) {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+        let bold = egui::FontFamily::Name("bold".into());
+        fonts.families.insert(bold, regular);
+        ctx.set_fonts(fonts);
+        let mut section = 0;
+        for key in [None; 3]
+            .into_iter()
+            .chain(keys.iter().copied().map(Some))
+            .chain([None])
+        {
+            let events = key.map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                events: events.into_iter().collect(),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                assert!(manual(ui.ctx(), &mut section));
+                assert!(!modal_open(ui.ctx()));
+            });
+            out.textures_delta.clear();
+        }
+        let rect = ctx.memory(|m| m.area_rect(Id::unique("manual")));
+        (section, rect.expect("사용 설명 창"))
+    }
+
+    #[test]
+    fn dialogs_manual_arrows_pick_topics() {
+        let screen = Vec2::new(1100.0, 680.0);
+        let pick = |keys: &[Key]| manual_after(screen, keys).0;
+        assert_eq!(pick(&[]), 0);
+        assert_eq!(pick(&[Key::ArrowDown]), 1);
+        assert_eq!(pick(&[Key::ArrowDown, Key::ArrowDown, Key::ArrowUp]), 1);
+        assert_eq!(pick(&[Key::ArrowUp]), 0);
+        assert_eq!(pick(&[Key::ArrowDown; 20]), 8);
+    }
+
+    #[test]
+    fn dialogs_manual_fits_screen_and_longest_topic() {
+        let height = |h: f32| manual_after(Vec2::new(1100.0, h), &[]).1.height();
+        assert!(height(680.0) <= 680.0, "{}", height(680.0));
+        // 화면이 넉넉하면 가장 긴 항목까지만 커진다
+        assert!((height(3000.0) - height(4000.0)).abs() < 1.0);
+        assert!(height(3000.0) > height(400.0));
     }
 
     #[test]
