@@ -633,7 +633,8 @@ const FIRST_LOOK_STOPS: usize = 1;
 /// 정류소가 이만큼 뒤로 가면 종점을 지난 새 바퀴 (1~2개는 GPS 튐)
 const BACK: usize = 3;
 /// 남은 예상 시간에 더 주는 여유: 이만큼 지나도 도착이 없으면 도착 누락(DBR D099, DBR D119),
-/// 한 바퀴 시간을 아직 모를 때(켠 직후) 이만큼 더 안 보였다가 나타나면 새 바퀴
+/// 한 바퀴 시간을 아직 모를 때(켠 직후) 이만큼 더 안 보였다가 나타나면 새 바퀴.
+/// 한 바퀴 시간은 이보다 짧게 보지 않는다 (DBR D134)
 const LATE: TimeDelta = TimeDelta::minutes(30);
 
 impl Trip {
@@ -646,11 +647,12 @@ impl Trip {
     /// ② 순번이 `BACK`개 이상 뒤로 갔고 남은 예상 시간의 절반 이상 안 보였다 (종점에 다녀올 시간; 짧으면 GPS 튐·우회).
     /// ③ 한 바퀴 시간보다 오래 안 보였다: 다음 바퀴로 순번이 큰 정류소에 나타나려면 종점을 거쳐 한 바퀴 이상 걸린다.
     /// 우회로 정류소를 건너뛰고 늦게 나타나도 이보다 짧다. 한 바퀴 시간을 모르면 남은 예상 시간+`LATE`.
+    /// API가 터무니없이 짧은 값을 주면 갱신마다 모든 버스가 새 바퀴가 되므로 `LATE`보다 짧게 보지 않는다 (DBR D134).
     fn is_new_trip(&self, at: usize, now: NaiveDateTime, full: Option<i64>) -> bool {
         let gone = now - self.seen;
         let back = at + BACK <= self.at && gone >= TimeDelta::seconds(self.eta / 2);
         let long = full.map_or(TimeDelta::seconds(self.eta) + LATE, TimeDelta::seconds);
-        back || gone > long
+        back || gone > long.max(LATE)
     }
 }
 
