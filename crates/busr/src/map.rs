@@ -23,7 +23,6 @@ const PAD_X: f32 = 55.0;
 const PAD_Y: f32 = 110.0;
 const CIRCLE_R: f32 = 8.0;
 const CIRCLE_R_SPECIAL: f32 = 13.0;
-const TEXT_X_OFFSET: f32 = -1.0;
 const FONT_CAP: f32 = 150.0;
 const MIN_MAP_WIDTH: f32 = 600.0;
 /// 선 (DBR D073, DBR D080): 노선 색 띠 위쪽(세로 구간은 바깥쪽) 4px에 속도 색, 그 안쪽 2px 바탕색 틈.
@@ -60,6 +59,8 @@ const ARROW_GAP: f32 = 4.0;
 const TOP_GAP: f32 = 8.0;
 /// 정류소 이름 최대 글자 수 (넘으면 뒤에 "..", DBR D073)
 const NAME_CHARS: usize = 9;
+/// 정류소 이름과 원·노선 띠 사이 (DBR D130)
+const NAME_GAP: f32 = 3.0;
 /// 정류소 번호 글자 상한 (pt, 원 안에 들게)
 const NUMBER_MAX: f32 = 9.0;
 /// 정류소 이름 글자 상한 (pt, DBR D071)
@@ -231,13 +232,24 @@ pub fn grid(n: usize, view_w: f32, view_h: f32) -> Grid {
     }
 }
 
+/// 이름이 `size`pt(원본 글자)일 때 줄 간격의 최솟값: 9자 이름의 끝이 윗줄 노선 띠에 닿지 않는 높이 (DBR D130).
+/// 글자 상자 높이 1.33em, 한글 0.92em, 뒤의 점 둘 0.5em
+fn row_min_h(size: f32) -> f32 {
+    let text = pt(size) * (1.33 + f(NAME_CHARS) * 0.92 + 0.5);
+    (CIRCLE_R + NAME_GAP + text) / SQRT_2 + SPEED_W + GAP_W / 2.0 + 1.0
+}
+
 /// 남는 세로 공간까지 행 간격을 넓히고(원본은 칸 폭 이하), 정류소 이름 글자를 칸에 맞춰 키운다 (DBR D071).
 /// 45° 이름은 옆 이름과 `cell_w/√2` 떨어지고, 이름 높이는 `글자 수·글자/√2`라 두 쪽 모두 넘지 않게 한다.
 /// 이름을 키우면 첫 행 이름이 지도 위 끝에 닿지 않게 위 여백도 그만큼 둔다 (DBR D073).
 pub fn fill(g: Grid, n: usize, view_h: f32) -> Grid {
     let rows = n.div_ceil(g.per_row).max(1);
     let chars = f(NAME_CHARS + 1);
-    let cell_h_below = |top: f32| ((view_h - top - 60.0) / f(rows)).max(g.cell_h);
+    let cell_h_below = |top: f32| {
+        ((view_h - top - 60.0) / f(rows))
+            .max(g.cell_h)
+            .max(row_min_h(g.font))
+    };
     let name_for = |cell_h: f32| {
         let px = (g.cell_w * 0.5).min((cell_h - CIRCLE_R - 12.0) * SQRT_2 / chars);
         (px * 72.0 / 96.0)
@@ -630,20 +642,16 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
-/// 정류소 이름을 `slanted`에 넘길 자리. 키운 이름은 글자 상자 왼쪽 아래를 원 바깥 45° 자리에 둔다 (DBR D071).
+/// 정류소 이름을 `slanted`에 넘길 자리. 글자 크기와 상관없이 글자 상자 왼쪽 아래를 원 바깥 45° 자리에 둔다 (DBR D071·D130).
 /// 위에서 세로선이 내려오는 정류소는 상자 왼쪽 끝이 선 밖에 오게 오른쪽으로 민다 (DBR D079)
 /// `line_above`: 위에서 세로선이 내려오면 노선 띠 굵기의 반
-fn name_origin(p: Pos2, r: f32, h: f32, enlarged: bool, line_above: Option<f32>) -> Pos2 {
+fn name_origin(p: Pos2, r: f32, h: f32, line_above: Option<f32>) -> Pos2 {
     // `slanted`가 여백을 -45°로 돌려 더하면 가로로 여백·√2 오른쪽이다
     let margin = TEXT_MARGIN * SQRT_2;
-    let at = if enlarged {
-        let corner = p + vec2(1.0, -1.0) * (r + 1.0) / SQRT_2;
-        corner - Vec2::splat(h / SQRT_2) - vec2(margin, 0.0)
-    } else {
-        pos2(p.x + TEXT_X_OFFSET, p.y - r - 2.0)
-    };
+    let corner = p + vec2(1.0, -1.0) * (r + NAME_GAP) / SQRT_2;
+    let at = corner - Vec2::splat(h / SQRT_2) - vec2(margin, 0.0);
     let left = at.x + margin;
-    match line_above.map(|half| p.x + half) {
+    match line_above.map(|half| p.x + half + NAME_GAP) {
         Some(clear) if left < clear => at + vec2(clear - left, 0.0),
         _ => at,
     }
@@ -769,7 +777,7 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
             (i > 0 && i.is_multiple_of(layout.per_row)).then(|| layout.route_w() / 2.0);
         let place = |font: &FontId| {
             let h = ui.ctx().fonts_mut(|f| f.row_height(font));
-            name_origin(p, r, h, layout.name > layout.font, line_above)
+            name_origin(p, r, h, line_above)
         };
         let (name_color, name_font) = if special.is_some() {
             let rise = |text: &str, font: &FontId, radius: f32| {
@@ -778,7 +786,7 @@ fn paint_route(ui: &Ui, map: &RouteMap, layout: &Grid, at: &[Pos2], origin: Vec2
                     .size()
                     .x;
                 let height = ui.ctx().fonts_mut(|f| f.row_height(font));
-                let at = name_origin(p, radius, height, layout.name > layout.font, None);
+                let at = name_origin(p, radius, height, None);
                 p.y - (at.y - width / SQRT_2)
             };
             // 첫 줄은 위에 원이 없다. 아니면 가장 긴 보통 이름(9글자+..)만큼만 올라간다
@@ -1135,9 +1143,11 @@ mod tests {
         // 원·번호·버스 번호도 커지되 상한
         assert!(g.circle() > CIRCLE_R && g.circle() <= CIRCLE_R * 1.5);
         assert!(near(g.number(), NUMBER_MAX) && near(g.bus(), 13.0));
-        // 높이가 모자라면 원본 그대로 (좁은 창)
+        // 높이가 모자라면 이름 끝이 윗줄에 닿지 않을 만큼만 넓힌다 (좁은 창, DBR D130)
         let narrow = grid(40, 420.0, 300.0);
-        assert_eq!(fill(narrow, 40, 300.0), narrow);
+        let cell_h = row_min_h(narrow.font);
+        assert!(cell_h > 70.0 && cell_h < 73.0, "{cell_h}");
+        assert_eq!(fill(narrow, 40, 300.0), Grid { cell_h, ..narrow });
         // 88개(6행)·높이 900: 행 간격이 늘고 이름 글자는 원본 글자와 상한 사이
         let g = fill(grid(88, 1000.0, 900.0), 88, 900.0);
         assert!(g.cell_h > 70.0 && g.name >= g.font && g.name <= NAME_MAX);
@@ -1331,22 +1341,57 @@ mod tests {
     }
 
     #[test]
-    fn map_name_clears_line_from_row_above() {
-        // 위에서 세로선이 내려오는 정류소: 45° 이름 상자 왼쪽 끝이 선 밖 (키운 이름·원본 크기 모두)
-        let p = pos2(100.0, 300.0);
-        for enlarged in [true, false] {
-            for (r, h) in [(8.0, 10.0), (12.0, 18.0)] {
-                let at = name_origin(p, r, h, enlarged, Some(5.0));
-                assert!(at.x + TEXT_MARGIN * SQRT_2 >= p.x + 5.0, "{at:?}");
-                // 세로선이 없으면 자리 그대로 (DBR D071)
-                let plain = name_origin(p, r, h, enlarged, None);
-                assert!(near(plain.y, at.y) && plain.x <= at.x);
+    fn map_names_keep_place_and_clear_speed_band() {
+        // 창 크기·정류소 수가 달라 글자 크기가 바뀌어도 이름 상자 왼쪽 아래는
+        // 원 바깥 45°로 같은 거리이고 노선 띠에서 2px 넘게 떨어진다
+        let mut sizes = Vec::new();
+        for n in [20, 54, 77, 91, 113] {
+            for (w, h) in [
+                (620.0, 500.0),
+                (790.0, 750.0),
+                (1300.0, 640.0),
+                (1450.0, 800.0),
+            ] {
+                let g = fill(grid(n, w, h), n, h);
+                sizes.push(g.name > g.font);
+                let p = pos2(100.0, 300.0);
+                let text_h = pt(g.name) * 1.33;
+                for r in [g.circle(), g.circle_special()] {
+                    let at = name_origin(p, r, text_h, None);
+                    let corner =
+                        at + vec2(TEXT_MARGIN * SQRT_2, 0.0) + Vec2::splat(text_h / SQRT_2);
+                    let off = corner - p;
+                    assert!(
+                        near(off.x, -off.y) && near(off.x, (r + NAME_GAP) / SQRT_2),
+                        "{off:?}"
+                    );
+                    assert!(-off.y > g.route_w() / 2.0 + 2.0, "{off:?} {g:?}");
+                }
+                // 9글자+.. (한글 0.92em, 점 둘 0.5em) 이름의 끝도 윗줄 노선 띠에 안 닿는다
+                let width = pt(g.name) * (f(NAME_CHARS) * 0.92 + 0.5);
+                let rise = (g.circle() + NAME_GAP + text_h + width) / SQRT_2;
+                assert!(rise < g.cell_h - g.route_w() / 2.0, "{rise} {g:?}");
             }
         }
-        let plain = name_origin(p, 12.0, 18.0, true, None);
+        // 글자를 키운 화면과 원본 크기인 화면이 모두 들어 있어야 시험이 된다
+        assert!(sizes.contains(&true) && sizes.contains(&false));
+    }
+
+    #[test]
+    fn map_name_clears_line_from_row_above() {
+        // 위에서 세로선이 내려오는 정류소: 45° 이름 상자 왼쪽 끝이 선 밖
+        let p = pos2(100.0, 300.0);
+        for (r, h) in [(8.0, 10.0), (12.0, 18.0)] {
+            let at = name_origin(p, r, h, Some(5.0));
+            assert!(at.x + TEXT_MARGIN * SQRT_2 >= p.x + 5.0, "{at:?}");
+            // 세로선이 없으면 자리 그대로 (DBR D071)
+            let plain = name_origin(p, r, h, None);
+            assert!(near(plain.y, at.y) && plain.x <= at.x);
+        }
+        let plain = name_origin(p, 12.0, 18.0, None);
         // 세로선이 없으면 상자 왼쪽 아래가 원 바깥 45° 자리
         let left = plain.x + TEXT_MARGIN * SQRT_2;
-        let corner = p + vec2(1.0, -1.0) * 13.0 / SQRT_2;
+        let corner = p + vec2(1.0, -1.0) * (12.0 + NAME_GAP) / SQRT_2;
         assert!(near(left, corner.x - 18.0 / SQRT_2));
     }
 
