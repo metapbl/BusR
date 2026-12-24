@@ -1070,6 +1070,33 @@ fn missed_arrival_new_trip_after_one_trip_time() {
 }
 
 #[test]
+fn too_short_trip_time_does_not_restart_every_bus() {
+    // 1번째 정류소 버스가 남은 시간을 0에 가깝게(1분) 보내도, 2분마다 보이는 버스는 같은 바퀴 (DBR D134)
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(14, 0));
+    init(&server, &mut client, &mut judge, &[("R1", "가")]);
+    look_once(&server, &mut client, &mut judge);
+    let mut got = Vec::new();
+    for m in [0, 2, 4] {
+        server.expect(vec![
+            pos1_eta("R1", &[("서울9", "ST1", 1), ("서울1", "ST3", 60)]),
+            slst("R1"),
+            pos2("R1", &[]),
+        ]);
+        got.extend(rows(&judge.step(&mut client, at(14, m))));
+        server.check("갱신");
+    }
+    assert_eq!(
+        got,
+        [
+            row("14:00", "운행시작", "A (01001)"),
+            row("14:00", "운행시작", "C (01003) · 3번째 정류소"),
+        ]
+    );
+}
+
+#[test]
 fn detour_skipping_stops_stays_one_trip() {
     // 3번째(남은 20분)에서 사라져 우회, 55분 뒤 정류소를 건너뛰고 5번째에서 다시 나타나 종점 도착
     let got = trip_records(&[
