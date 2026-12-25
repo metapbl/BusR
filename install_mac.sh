@@ -16,7 +16,6 @@ REF="${BUSR_REF:-vmtest}"
 DEST="${HOME}/서울시내버스 운행기록"
 APP="${DEST}/서울시내버스 운행기록.app"
 EXE="Seoul_Bus_Drive_Recorder"
-NEW="${DEST}/.설치중.app"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 WORK=""
 
@@ -80,26 +79,34 @@ PLIST
         codesign --force --sign - "$1"
 }
 
-# 새 앱을 옆에 다 만들어 둔 뒤 이름만 바꾼다. 실패하면 이전 앱을 되돌린다
+# 새 앱을 임시 폴더에서 다 만든 뒤 설치된 앱의 속(Contents)만 바꾼다. 실패하면 이전 속을 되돌린다.
+# 앱 폴더째 바꾸면 켜져 있던 Finder가 지워진 앱을 기억해 더블클릭으로 "열 수 없습니다"(-10810)가 나온다
 replace_app() {
-    local old="${DEST}/.이전.app"
-    # 지난번에 바꾸다 끊겼으면 이전 앱부터 되돌린다
-    if [ -d "${old}" ] && [ ! -d "${APP}" ]; then
-        mv "${old}" "${APP}" || return 1
-    fi
-    rm -rf "${NEW}" "${old}"
-    make_app "${NEW}" || return 1
+    local made="${WORK}/${EXE}.app" new="${APP}/.new" old="${APP}/.old"
+    make_app "${made}" || return 1
     need_closed
-    if [ -d "${APP}" ]; then
-        mv "${APP}" "${old}" || return 1
+    mkdir -p "${APP}" || return 1
+    # 지난번에 바꾸다 끊겼으면 이전 속부터 되돌린다
+    if [ -d "${old}" ] && [ ! -d "${APP}/Contents" ]; then
+        mv "${old}" "${APP}/Contents" || return 1
     fi
-    if ! mv "${NEW}" "${APP}"; then
-        [ -d "${old}" ] && mv "${old}" "${APP}"
+    rm -rf "${new}" "${old}"
+    if ! mv "${made}/Contents" "${new}"; then
+        rm -rf "${new}"
+        return 1
+    fi
+    if [ -d "${APP}/Contents" ]; then
+        mv "${APP}/Contents" "${old}" || return 1
+    fi
+    if ! mv "${new}" "${APP}/Contents"; then
+        rm -rf "${new}"
+        [ -d "${old}" ] && mv "${old}" "${APP}/Contents"
         return 1
     fi
     rm -rf "${old}" "${DEST}/licenses"
     cp -R licenses "${DEST}/licenses" || return 1
-    # 앱을 바꾼 뒤 Finder에서만 "열 수 없습니다"가 나온 적이 있어 새 앱을 다시 등록한다. 안 되어도 설치는 된 것이다
+    # 바뀐 앱을 macOS에 다시 등록한다. 안 되어도 설치는 된 것이다
+    touch "${APP}"
     "${LSREGISTER}" -f "${APP}" || true
 }
 
@@ -113,7 +120,7 @@ main() {
     developer_tools
 
     WORK="$(mktemp -d "${TMPDIR:-/tmp}/busr.XXXXXX")" || fail "임시 폴더를 만들지 못했습니다."
-    trap 'rm -rf "${WORK}" "${NEW}"' EXIT
+    trap 'rm -rf "${WORK}"' EXIT
     trap 'exit 130' INT TERM HUP
 
     say "프로그램 소스를 받습니다. (1/4)"
