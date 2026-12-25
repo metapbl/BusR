@@ -6,7 +6,8 @@
 use busr_core::api::KeyCheck;
 
 /// OS 보관소의 서비스 이름. 사용자 이름 자리에 "main"·"back"
-/// DBR(`DJ_Bus_Drive_Recorder`)과 다른 항목: 한쪽 [삭제]가 다른 프로그램을 끊지 않게 (D008)
+/// DBR(`DJ_Bus_Drive_Recorder`)과 다른 항목: 한쪽 [삭제]가 다른 프로그램을 끊지 않게 (D008).
+/// 프로그램 이름이 `BusR`로 바뀌어도 그대로 둔다: 바꾸면 저장한 인증키를 못 찾는다 (D030)
 const SERVICE: &str = "Seoul_Bus_Drive_Recorder";
 const MAIN: &str = "main";
 const BACK: &str = "back";

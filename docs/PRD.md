@@ -1,4 +1,4 @@
-# PRD — 서울시내버스 운행기록 수집 프로그램 (Rust 포팅)
+# PRD — BusR, 서울시내버스 운행기록 수집 프로그램 (Rust 포팅)
 
 Status: approved (2026-12-17) | Stage: 8 Build | Updated: 2026-12-23
 <!-- Status가 approved가 될 때까지 코드·뼈대·의존성 설치를 하지 않는다. -->

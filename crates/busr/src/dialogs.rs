@@ -877,7 +877,7 @@ pub fn program_info(
     let response = modal(ctx, "program_info").show(ctx, |ui| {
         set_width(ui, 660.0);
         let title = format!(
-            "서울시내버스 노선 운행기록 수집 프로그램 v{}",
+            "BusR v{} — 서울시내버스 노선 운행기록 수집 프로그램",
             env!("CARGO_PKG_VERSION")
         );
         if title_bar(ui, &title) {

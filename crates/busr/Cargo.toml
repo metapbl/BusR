@@ -5,6 +5,10 @@ license = "MIT"
 edition.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "BusR"
+path = "src/main.rs"
+
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 busr-core = { version = "2.0.0-beta.1", path = "../busr-core" }
