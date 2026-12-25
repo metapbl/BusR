@@ -57,10 +57,13 @@ const OBSERVED_COLS: [&str; 5] = [
     DATA_COLS[4],
 ];
 
-/// "출처 및 수집방법" 시트 이름 (DBR 원본 `_SRC_SHEET_NAME`).
+/// 실시간 파일의 출처 시트 이름 (DBR 원본 `_SRC_SHEET_NAME`).
 pub const SOURCE_SHEET: &str = "출처 및 수집방법";
 
-/// 판정 기준 시트 이름 (DBR D124)
+/// `_완료`에서 출처와 판정 기준을 함께 적는 시트 이름 (DBR D135)
+pub const INFO_SHEET: &str = "수집 출처 및 판정 기준";
+
+/// 출처를 끈 `_완료`의 판정 기준 시트 이름 (DBR D124)
 pub const CRITERIA_SHEET: &str = "판정 기준";
 
 /// 출처 시트에 넣는 값 (원본 【6-44】 `_write_source_sheet`).
@@ -1007,8 +1010,8 @@ fn write_route_sheets(
 
 /// 실시간·완료 기록 파일을 쓴다 (원본 【6-43】 `_core_excel_save`의 쓰기, 【6-45】 `_axs`).
 /// 탭 순서: 노선별 분석 탭(`analysis`, `_완료`, DBR D092) → `sheets`(시트 이름, 기록들) → 관찰이 있으면 [`OBSERVED_SHEET`] (DBR D093)
-/// → 분석 탭이 있으면 [`CRITERIA_SHEET`] (DBR D124).
-/// 출처는 분석 탭이 있으면 맨 뒤(DBR D101), 없으면(실시간 파일) 원본처럼 맨 앞. 기록이 없는 시트는 머리글만 쓰고 꾸미지 않는다(원본 빈 표).
+/// → 분석 탭이 있으면 맨 뒤에 [`INFO_SHEET`](출처를 끄면 [`CRITERIA_SHEET`], DBR D135).
+/// 분석 탭이 없으면(실시간 파일) 원본처럼 [`SOURCE_SHEET`]가 맨 앞. 기록이 없는 시트는 머리글만 쓰고 꾸미지 않는다(원본 빈 표).
 ///
 /// # Errors
 /// 시트 이름·쓰기 오류.
@@ -1071,11 +1074,10 @@ pub fn write_live(
             set_width(ws, c, w)?;
         }
     }
-    if analysis.is_some_and(|a| a.form == Form::Trips) {
-        write_criteria_sheet(&mut wb)?;
-    }
-    if let (Some(src), Some(_)) = (source, analysis) {
-        write_source_sheet(&mut wb, src)?;
+    match (analysis.map(|a| a.form), source) {
+        (Some(Form::Trips), _) => write_criteria_sheet(&mut wb, source)?,
+        (Some(Form::V24), Some(src)) => write_source_sheet(&mut wb, src)?,
+        _ => {}
     }
     wb.save(path)
 }
@@ -1116,136 +1118,300 @@ fn text_width(s: &str) -> usize {
     s.chars().map(|c| if c >= '\u{1100}' { 2 } else { 1 }).sum()
 }
 
-/// 불법 판정의 법적 근거·셈법·판정하지 못하는 것 (DBR D124). 조문은 국가법령정보센터 2026-12-23 확인 (DBR)
-const CRITERIA: [(&str, &str); 31] = [
-    ("■ 여객자동차운수사업법 판정 (바퀴마다)", ""),
+/// 칸 하나: (이름표, 차지하는 줄 수, 글). 이름표가 `■`로 시작하면 항목 제목, 비면 윗줄 이름표에 이어진다.
+/// 합친 칸은 엑셀이 높이를 맞춰 주지 않아 줄 수를 미리 정한다. 글이나 [`INFO_WIDTHS`]를 바꾸면 엑셀에서 잘리지 않는지 본다.
+type Block = (&'static str, u32, &'static str);
+
+/// 출처를 켰을 때 수집 방법에 붙는 칸
+const PLACE: Block = (
+    "위치정보",
+    5,
+    "이 기록은 서울특별시가 공개한 버스 차량의 위치정보로 만들었으며, 운전자의 이름 등 개인을 식별하는 정보는 담지 않습니다.\n중앙행정심판위원회 2022-21122 재결(2023. 5. 16.)은 버스 개별 차량의 정류장 출발ㆍ도착시간이 「위치정보의 보호 및 이용 등에 관한 법률」 제15조 제1항에서 제한하는 특정 개인의 위치정보라고 할 수 없고, 다른 정보와 쉽게 결합하여 특정 개인의 위치를 알 수 있다고 보기 어렵다고 판단하였습니다.",
+);
+
+/// 왼쪽 아래: 유의사항
+const NOTES: [Block; 9] = [
+    ("■ 유의사항", 1, ""),
     (
-        "근거",
-        "여객자동차 운수사업법 제21조 제11항, 같은 법 시행규칙 제44조의6 제1항",
+        "기록 오차",
+        1,
+        "실시간 API 응답을 기록한 것으로 통신 상태에 따라 누락·오차가 있을 수 있습니다.",
     ),
     (
-        "",
-        "https://www.law.go.kr/법령/여객자동차운수사업법시행규칙/제44조의6",
+        "출처 표기",
+        1,
+        "본 자료를 외부에 제공할 때에는 서울특별시·공공데이터포털 출처임을 함께 표기해야 합니다.",
     ),
     (
-        "내용",
-        "시내버스는 1회 운행을 마친 뒤 10분 이상, 운행시간이 2시간 이상이면 15분 이상, 4시간 이상이면 30분 이상의 휴식시간을 보장해야 합니다.",
+        "특수한 상황",
+        2,
+        "근무 도중 운전자의 건강이 악화되거나 차량이 고장나는 등 데이터로 알 수 없는 특수한 상황이 존재할 수도 있습니다.",
     ),
     (
-        "셈법",
-        "운행 = 도착시각 - 출발시각, 휴식 = 다음 출발시각 - 도착시각. 휴식이 위 기준보다 짧으면 불법입니다.",
-    ),
-    ("", ""),
-    ("■ 근로기준법 판정 (근무마다)", ""),
-    ("근거", "근로기준법 제54조 제1항 (휴게)"),
-    ("", "https://www.law.go.kr/법령/근로기준법/제54조"),
-    (
-        "내용",
-        "근로시간이 4시간인 경우 30분 이상, 8시간인 경우 1시간 이상의 휴게시간을 근로시간 도중에 주어야 합니다.",
+        "판정 제외 노선",
+        1,
+        "하루 운행 횟수를 입력하지 않거나 교대 회차를 입력하지 않은 노선은 불법여부를 판정하지 않습니다.",
     ),
     (
-        "관련 조문",
-        "제50조: 근로시간은 휴게시간을 빼고 셉니다. 제59조: 휴게시간을 노사 합의로 바꿀 수 있는 특례에서 노선버스 운송사업은 제외됩니다.",
+        "시각 누락ㆍ\n바퀴 수 미달",
+        4,
+        "출발이나 도착 시각을 받지 못해 시간을 셀 수 없으면 여객자동차운수사업법은 '판정 불가'로 적고 근로기준법은 빈칸으로 둡니다.\n차량이 고장으로 바뀌거나, 정체 등 여러 사정으로 하루 바퀴 수를 채우지 못한 차(바퀴 수 미달)는, 여객자동차운수사업법은 판정하지 않고 근로기준법은 온전한 한 근무가 있을 때만 판정하며 나머지는 빈칸으로 둡니다.",
     ),
     (
-        "근무",
-        "교대 앞 바퀴들을 오전, 교대 뒤 바퀴들을 오후 근무로 보고, 한 근무는 한 사람이 같은 차로 했다고 봅니다.",
-    ),
-    (
-        "근로시간",
-        "총 운행시간만으로 셉니다. 휴식시간과 아래의 다른 업무 시간은 넣지 않습니다.",
-    ),
-    (
-        "휴게시간",
-        "같은 근무 안에서 바퀴와 바퀴 사이에 쉰 시간을 모두 더합니다. 교대하는 사이, 첫 운행 전, 마지막 운행 뒤는 넣지 않습니다.",
-    ),
-    (
-        "셈법",
-        "총 운행이 8시간(480분) 이상인데 총 휴식이 60분 미만이거나, 총 운행이 4시간(240분) 이상인데 총 휴식이 30분 미만이면 불법입니다.",
-    ),
-    (
-        "",
-        "초까지 모두 더한 뒤 분으로 내리므로, 바퀴마다 적힌 분을 더한 값보다 몇 분 많을 수 있습니다.",
-    ),
-    ("", ""),
-    ("■ 판정하지 않는 경우", ""),
-    (
-        "",
-        "하루 운행 횟수와 교대 회차를 모두 입력한 노선만 판정합니다. 둘 중 하나라도 비어 있으면 두 가지 판정을 모두 하지 않습니다.",
-    ),
-    (
-        "횟수가 다른 노선",
-        "순번에 따라 하루 운행 횟수나 교대하는 회차가 달라 하루 평균이 소수로 나오는 노선은 이 방식으로 판정할 수 없습니다. 이런 노선은 운행 횟수와 교대를 비워 두시기 바랍니다. 횟수를 입력하면 그보다 많이 운행한 차량이 노선 탭에서 빠집니다. 양해 바랍니다.",
-    ),
-    (
-        "",
-        "여객자동차운수사업법은 바퀴 수 미달 차량을 판정하지 않습니다.",
-    ),
-    (
-        "바퀴 수 미달",
-        "차량이 바뀌거나 고장 나서 하루 바퀴 수를 채우지 못한 차는, 온전한 한 근무가 있을 때만 그 근무를 근로기준법으로 판정하고 나머지는 빈칸으로 둡니다.",
-    ),
-    (
-        "",
+        "오전ㆍ오후\n구분",
+        3,
         "같은 날 같은 노선에서 바퀴 수를 다 채운 차들의 오전 마지막 출발과 오후 첫 출발로 오전과 오후를 나눕니다. 그 근무의 바퀴 수가 모두 있고 중간에 한 바퀴를 돌 만큼 빈 시간이 없어야 온전한 근무로 봅니다. 오전과 오후가 쉼 없이 이어져 교대한 곳을 알 수 없으면 빈칸으로 둡니다.",
     ),
     (
-        "",
-        "출발이나 도착 시각을 받지 못해 시간을 셀 수 없으면 여객자동차운수사업법은 판정 불가로 적고, 근로기준법은 빈칸으로 둡니다.",
-    ),
-    ("", ""),
-    ("■ 이 판정의 한계", ""),
-    (
-        "",
-        "이 판정은 버스의 출발·도착 시각으로 계산한 운행시간과 휴식시간만 사용합니다. 운행 전 준비, 운행 후 정리, 운행 사이의 검차·세차·연료 충전·차량 정비·배차 지시 수령 등도 업무이지만, 데이터로 일률적으로 정할 수 없어 판정에 넣지 못했습니다. 양해 바랍니다.",
+        "4시간 근무\n예외",
+        6,
+        "새로 개정된 근로기준법[시행 2026. 12. 10.] (법률 제21784호)에 따라 근로시간이 정확히 4시간이고 근로자가 명시적으로 요청하면 휴게시간을 주지 않아도 됩니다. 근로시간이 4시간을 넘으면 적용되지 않습니다(고용노동부 개정 근로기준법 설명자료, 2026. 12.).\n한 바퀴만 운행하고 근무를 마치는 등 근로시간이 4시간인 근무가 있다면 참고하시기 바랍니다. 이때 근로시간에는 운행시간뿐 아니라 운행 전 준비와 운행 후 정리 등도 들어갑니다. 근로자가 요청했는지는 데이터로 알 수 없어 이 판정에는 반영하지 않았습니다.",
     ),
     (
-        "",
-        "따라서 실제 근로시간은 표시보다 길고, 실제 휴게시간은 표시보다 짧을 수 있습니다.",
-    ),
-    (
-        "",
-        "근무 도중 운전자나 차량이 바뀌었는지는 데이터로 알 수 없습니다.",
-    ),
-    (
-        "",
-        "2026-12-10부터 근로시간이 4시간인 경우 근로자가 명시적으로 요청하면 휴게시간을 주지 않아도 됩니다. 요청했는지는 데이터로 알 수 없어 반영하지 않습니다.",
-    ),
-    (
-        "",
+        "참고 자료",
+        2,
         "서울시가 보내 준 시각으로 계산한 참고 자료이며 법률 자문이 아닙니다. 법령이 바뀌었을 수 있으니 중요한 일에 쓰기 전에 확인하세요.",
     ),
 ];
 
-/// 판정 기준 시트. 근거 조문 칸에는 링크를 건다.
-fn write_criteria_sheet(wb: &mut Workbook) -> Result<(), rust_xlsxwriter::XlsxError> {
-    let top = Format::new().set_align(FormatAlign::Top);
-    let bold = Format::new().set_bold();
-    let wrap = top.clone().set_text_wrap();
-    let link = Format::new()
-        .set_font_color(0x0005_63C1)
-        .set_underline(FormatUnderline::Single);
-    let ws = wb.add_worksheet();
-    ws.set_name(CRITERIA_SHEET)?;
-    for (r, (a, b)) in (0u32..).zip(CRITERIA) {
-        let head = if a.starts_with('■') { &bold } else { &top };
-        ws.write_string_with_format(r, 0, a, head)?;
-        if let Some(url) = find_url(b) {
-            ws.write_url_with_format(r, 1, Url::new(url).set_text(b), &link)?;
-        } else {
-            ws.write_string_with_format(r, 1, b, &wrap)?;
-            // 줄바꿈한 칸의 높이: 엑셀이 열 때 스스로 늘리지 않는 프로그램에서도 다 보이게
-            let lines = u16::try_from(text_width(b).div_ceil(90).max(1)).unwrap_or(1);
-            ws.set_row_height(r, 16.5 * f64::from(lines))?;
+/// 오른쪽: 판정 방법과 법적 근거 (DBR D124). 조문은 국가법령정보센터 2026-12-25 확인
+const CRITERIA: [Block; 19] = [
+    ("■ 운행 시작ㆍ운행 종료 판정 방법 및 한계", 1, ""),
+    (
+        "운행 시작 판정",
+        1,
+        "차량이 첫 정류소에 진입하거나, 차량이 처음 API값에 탐지된 시각(단말기를 켠 시간이 아님)",
+    ),
+    (
+        "운행 종료 판정",
+        2,
+        "차량이 마지막 정류소에 진입하거나, 차량이 API에서 사라진 경우 마지막으로 탐지된 API 시각(단말기를 끈 시간이 아님)",
+    ),
+    (
+        "단말기로 판정하지 않는 이유",
+        2,
+        "사용자(회사)는 운전자가 단말기를 부주의로 일찍 켜거나, 끄는 것을 잊는 경우가 존재한다고 주장할 수 있기 때문입니다.\n즉, 최대한 보수적으로 판정했음에도 불법이 존재한다면 실제로는 불법횟수가 같거나 훨씬 많을 수 있다는 뜻입니다.",
+    ),
+    (
+        "운행시간\n산정방식의\n한계",
+        4,
+        "차고지에서 출발 준비 및 단말기를 켠 뒤 차고지 승차대로 이동하고 승차대에서 승객을 승하차 하는 등의 업무시간과 차고지에서 첫 정류소까지 이동한 시간, 마지막정류소에서 차고지까지 이동하는 시간과 차고지 승객하차 및 주차하는데 소요된 시간은 운행시간으로 계산하지 않습니다. 그 시간들은 수치 데이터로 일률적으로 정할 수 없고 API값으로 판정할 마땅한 방법이 없음을 너그러이 양해해 주시기 바랍니다.",
+    ),
+    (
+        "근로시간\n산정방식의\n한계",
+        4,
+        "불법 판정은 버스의 운행 시작, 운행 종료 시각으로 계산한 운행시간과 휴식시간만 사용합니다.\n주차ㆍ운행 전 준비ㆍ운행 후 정리ㆍ운행 사이의 검차ㆍ세차ㆍ연료 충전ㆍ차량 정비ㆍ배차 지시 수령ㆍ사용자의 지휘·감독 아래에 있는 대기시간 등도 명백한 근로시간이지만, 수치 데이터로 일률적으로 정할 수 없고 API값으로 판정할 마땅한 방법이 없어 근로시간 판정에 넣지 못함을 너그러이 양해해 주시기 바랍니다.",
+    ),
+    (
+        "결론",
+        2,
+        "따라서 상기와 같은 사정을 종합해보자면, 실제 운행시간과 근로시간은 이 엑셀 데이터보다 길 수밖에 없고 실제 휴게시간은 이 엑셀 데이터보다 반드시 짧을 수밖에 없습니다.",
+    ),
+    ("■ 여객자동차운수사업법 판정 (바퀴마다)", 1, ""),
+    (
+        "근거",
+        1,
+        "여객자동차 운수사업법 제21조 제11항  https://www.law.go.kr/법령/여객자동차운수사업법/제21조",
+    ),
+    (
+        "",
+        1,
+        "동법 시행규칙 제44조의6 제1항  https://www.law.go.kr/법령/여객자동차운수사업법시행규칙/제44조의6",
+    ),
+    (
+        "내용",
+        3,
+        "시내버스는 1회 운행을 마친 뒤 10분 이상(1회 운행이 2시간 미만 소요되는 경우),\n운행시간이 2시간 이상이면 15분 이상,\n4시간 이상이면 30분 이상의 휴식시간을 보장해야 합니다.",
+    ),
+    (
+        "계산 방법",
+        2,
+        "운행 = 도착시각 - 출발시각\n휴식 = 다음 출발시각 - 도착시각 (휴식이 위 기준보다 짧으면 불법)",
+    ),
+    ("■ 근로기준법 판정 (근무마다)", 1, ""),
+    (
+        "근거",
+        1,
+        "근로기준법 제50조(근로시간)  https://www.law.go.kr/법령/근로기준법/제50조",
+    ),
+    (
+        "",
+        1,
+        "근로기준법 제54조 제1항 (휴게)  https://www.law.go.kr/법령/근로기준법/제54조",
+    ),
+    (
+        "내용",
+        3,
+        "근로시간은 휴게시간을 제외하여 산정하고 사용자의 지휘ㆍ감독 아래에 있는 대기시간도 근로시간입니다.\n근로시간이 4시간인 경우 30분 이상, 8시간인 경우 1시간 이상의 휴게시간을 근로시간 도중에 주어야 합니다.\n4시간 이상 8시간 미만이면 30분 이상으로 봅니다(법제처 법령해석 15-0847, 2015. 12. 24.).",
+    ),
+    (
+        "오전/오후\n근로시간",
+        4,
+        "교대 앞 바퀴들을 오전, 교대 뒤 바퀴들을 오후 근무로 보고, 오전과 오후의 각 운행시간의 합으로만 근로시간을 추정합니다. 상기된 검차ㆍ세차ㆍ연료 충전 등 그 밖의 다른 업무 시간과 사용자의 지휘ㆍ감독 아래에 있는 대기시간도 근로시간임이 명확하나, 그 시간은 개인마다 변동이 존재하고 API데이터 값으로는 증명할 수가 없어 이 프로그램에서는 근로시간으로 계산하지 못하게 되었음을 양해해 주십시오.",
+    ),
+    (
+        "휴게시간",
+        3,
+        "같은 근무 안에서 바퀴와 바퀴 사이에 쉰 시간을 모두 더합니다.\n교대하는 사이, 첫 운행 전, 마지막 운행 뒤는 넣지 않습니다.\n근로기준법 제54조에 따라 휴게시간은 근로시간 도중에만 부여할 수 있습니다.",
+    ),
+    (
+        "계산 방법",
+        4,
+        "총 운행이 8시간(480분) 이상인데 총 휴식이 60분 미만이거나,\n총 운행이 4시간(240분) 이상이고 8시간(480분) 미만인데 총 휴식이 30분 미만이면 불법입니다.\n총 운행 시간은 초까지 모두 더한 뒤 반올림하지 않고 분 단위로 내림합니다. 여기에 위의 다른 업무시간도 넣지 않았으므로, 이 근로시간은 가장 보수적으로 잡은 최소값입니다. 따라서 실제로는 불법이 더 많이 존재할 수 있습니다.",
+    ),
+];
+
+/// 글의 이 부분에 링크를 건다 (주소가 글에 그대로 적힌 칸은 [`find_url`])
+const CELL_LINKS: [(&str, &str); 2] = [
+    (
+        "법제처 법령해석 15-0847, 2015. 12. 24.",
+        "https://www.moleg.go.kr/lawinfo/nwLwAnInfo.mo?mid=a10106020000&cs_seq=361090",
+    ),
+    (
+        "고용노동부 개정 근로기준법 설명자료, 2026. 12.",
+        "https://www.moel.go.kr/policy/policydata/view.do?bbs_seq=20261200141",
+    ),
+];
+
+/// 열 폭(문자): 이름표·글·사이·이름표·글. 한글 엑셀(1문자 8px)에서 1920 화면에 100%로 다 보인다.
+/// shortcut: 기본 글꼴이 Calibri인 영문 엑셀은 1문자 7px라 글이 잘릴 수 있다. 그런 사용자가 생기면 줄 수를 늘린다.
+const INFO_WIDTHS: [f64; 5] = [14.625, 95.625, 2.625, 14.625, 101.625];
+/// 글 한 줄 높이(pt)
+const INFO_LINE: f64 = 17.25;
+
+/// 출처(켰을 때)와 판정 기준을 한 시트에 좌우 표로 쓴다 (DBR D135).
+fn write_criteria_sheet(
+    wb: &mut Workbook,
+    source: Option<&Source>,
+) -> Result<(), rust_xlsxwriter::XlsxError> {
+    let mut left: Vec<(String, u32, String)> = Vec::new();
+    if let Some(src) = source {
+        let rows = source_rows(src).into_iter();
+        for (label, text) in rows.take_while(|(a, _)| a != "■ 유의사항") {
+            match left.last_mut() {
+                // 아래 줄에 따로 있는 주소는 글 옆으로
+                Some((.., above)) if label.is_empty() && text.starts_with("https://") => {
+                    *above = format!("{above}  {text}");
+                }
+                _ if label.is_empty() && text.is_empty() => {}
+                _ => left.push((label, 1, text)),
+            }
         }
     }
-    set_width(ws, 0, 17.0)?;
-    set_width(ws, 1, 96.0)
+    let own = |&(a, n, b): &Block| (a.to_owned(), n, b.to_owned());
+    left.extend(source.map(|_| own(&PLACE)));
+    left.extend(NOTES.iter().map(own));
+    let right: Vec<_> = CRITERIA.iter().map(own).collect();
+
+    let name = if source.is_some() {
+        INFO_SHEET
+    } else {
+        CRITERIA_SHEET
+    };
+    let ws = wb.add_worksheet();
+    ws.set_name(name)?;
+    let title = info_font()
+        .set_font_size(16)
+        .set_bold()
+        .set_align(FormatAlign::VerticalCenter);
+    ws.merge_range(0, 0, 0, 4, name, &title)?;
+    let end = write_blocks(ws, 0, &left)?.max(write_blocks(ws, 3, &right)?);
+    for (c, width) in (0u16..).zip(INFO_WIDTHS) {
+        set_width(ws, c, width)?;
+    }
+    ws.set_row_height(0, 30)?;
+    ws.set_row_height(1, 6)?;
+    for r in 2..end {
+        ws.set_row_height(r, INFO_LINE)?;
+    }
+    ws.set_screen_gridlines(false);
+    ws.set_landscape();
+    ws.set_paper_size(9); // A4
+    ws.set_print_fit_to_pages(1, 1);
+    ws.set_margins(0.28, 0.28, 0.28, 0.28, 0.3, 0.3);
+    Ok(())
 }
 
-/// 출처 시트를 지금 위치(맨 뒤, DBR D101)에 쓴다. URL이 든 칸에는 링크를 건다.
-fn write_source_sheet(wb: &mut Workbook, src: &Source) -> Result<(), rust_xlsxwriter::XlsxError> {
-    let rows = [
+fn info_font() -> Format {
+    Format::new().set_font_name("맑은 고딕").set_font_size(11)
+}
+
+/// 이름표 열 `col`과 그 오른쪽 글 열에 3행부터 칸들을 쌓고, 마지막 칸 다음 행을 돌려준다.
+fn write_blocks(
+    ws: &mut rust_xlsxwriter::Worksheet,
+    col: u16,
+    blocks: &[(String, u32, String)],
+) -> Result<u32, rust_xlsxwriter::XlsxError> {
+    let cell = info_font()
+        .set_border(FormatBorder::Thin)
+        .set_border_color(0x00BF_BFBF)
+        .set_align(FormatAlign::VerticalCenter);
+    let head = cell.clone().set_bold().set_background_color(0x00DD_EBF7);
+    let label = cell
+        .clone()
+        .set_align(FormatAlign::Center)
+        .set_background_color(0x00F2_F2F2)
+        .set_text_wrap();
+    let body = cell.set_align(FormatAlign::Left).set_text_wrap();
+    let plain = info_font();
+    let link = info_font()
+        .set_font_color(0x0005_63C1)
+        .set_underline(FormatUnderline::Single);
+
+    let mut row = 2;
+    for (i, (name, lines, text)) in blocks.iter().enumerate() {
+        if name.starts_with('■') {
+            // 항목 사이는 한 줄 띈다
+            row += u32::from(i > 0);
+            ws.merge_range(row, col, row, col + 1, name, &head)?;
+            row += 1;
+            continue;
+        }
+        if !name.is_empty() {
+            // 이름표는 이어지는 칸까지 덮는다
+            let more = blocks[i + 1..].iter().take_while(|b| b.0.is_empty());
+            let last = row + lines + more.map(|b| b.1).sum::<u32>() - 1;
+            write_merged(ws, row, last, col, name, &label)?;
+        }
+        write_merged(ws, row, row + lines - 1, col + 1, text, &body)?;
+        let found = find_url(text).map(|u| (u, u));
+        let found = found.or_else(|| CELL_LINKS.into_iter().find(|(s, _)| text.contains(s)));
+        if let Some((shown, url)) = found
+            && let Some((before, after)) = text.split_once(shown)
+        {
+            // 링크는 칸 전체에 걸리고, 색과 밑줄은 `shown`에만
+            ws.write_url_with_format(row, col + 1, Url::new(url).set_text(text), &body)?;
+            let parts: Vec<_> = [(&plain, before), (&link, shown), (&plain, after)]
+                .into_iter()
+                .filter(|(_, s)| !s.is_empty())
+                .collect();
+            ws.write_rich_string_with_format(row, col + 1, &parts, &body)?;
+        }
+        row += lines;
+    }
+    Ok(row)
+}
+
+/// 한 열의 `first`~`last` 행을 한 칸으로 합쳐 쓴다 (한 행이면 그냥 쓴다).
+fn write_merged(
+    ws: &mut rust_xlsxwriter::Worksheet,
+    first: u32,
+    last: u32,
+    col: u16,
+    text: &str,
+    format: &Format,
+) -> Result<(), rust_xlsxwriter::XlsxError> {
+    if first == last {
+        ws.write_string_with_format(first, col, text, format)?;
+    } else {
+        ws.merge_range(first, col, last, col, text, format)?;
+    }
+    Ok(())
+}
+
+/// 출처 시트의 두 열 (원본 【6-44】).
+fn source_rows(src: &Source) -> [(String, String); 21] {
+    [
         ("■ 출처 표시", ""),
         ("출처", "서울특별시(미래첨단교통과)"),
         ("제공처", "공공데이터포털"),
@@ -1279,14 +1445,19 @@ fn write_source_sheet(wb: &mut Workbook, src: &Source) -> Result<(), rust_xlsxwr
             "",
             "본 자료를 외부에 제공·공표할 때에는 위 출처를 함께 표기하시기 바랍니다.",
         ),
-    ];
+    ]
+    .map(|(a, b)| (a.to_owned(), b.to_owned()))
+}
+
+/// 출처 시트를 지금 위치에 쓴다. URL이 든 칸에는 링크를 건다.
+fn write_source_sheet(wb: &mut Workbook, src: &Source) -> Result<(), rust_xlsxwriter::XlsxError> {
     let bold = Format::new().set_bold();
     let link = Format::new()
         .set_font_color(0x0005_63C1)
         .set_underline(FormatUnderline::Single);
     let ws = wb.add_worksheet();
     ws.set_name(SOURCE_SHEET)?;
-    for (r, (a, b)) in (0u32..).zip(rows) {
+    for (r, (a, b)) in (0u32..).zip(&source_rows(src)) {
         if a.starts_with('■') {
             ws.write_string_with_format(r, 0, a, &bold)?;
         } else if !a.is_empty() {

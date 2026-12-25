@@ -579,8 +579,6 @@ fn trip_tab_has_date_route_info_and_one_row_per_trip() {
     // 첫 차는 오전 3바퀴만 돈 미달 차, 둘째 차는 9행부터 오전 3바퀴·오후 2바퀴
     assert_eq!(grid[8][1], txt("오전"));
     assert_eq!(grid[11][1], txt("오후"));
-    let (_, basis) = sheets.iter().find(|(n, _)| n == CRITERIA_SHEET).unwrap();
-    assert_eq!(basis[0][0], txt("■ 여객자동차운수사업법 판정 (바퀴마다)"));
     // 6행 = 첫 바퀴: 정류소 글자, 운행 수식은 같은 행 도착−출발
     assert_eq!(grid[5][3], txt(&first.start.stop));
     assert_eq!(grid[5][5], txt(&first.end.stop));
@@ -605,12 +603,11 @@ fn trip_tab_without_rules_has_no_judgement_columns() {
     let grid = &sheets[0].1;
     assert!(grid.iter().all(|r| r.len() == 8), "휴식(분) 칸까지만");
     let txt = |s: &str| Cell::Text(s.into());
+    // 출처를 끈 파일: 왼쪽 유의사항, 오른쪽 판정 기준 (DBR D135)
     let (_, basis) = sheets.iter().find(|(n, _)| n == CRITERIA_SHEET).unwrap();
-    let notice = basis
-        .iter()
-        .find(|r| r[0] == txt("횟수가 다른 노선"))
-        .unwrap();
-    assert!(matches!(&notice[1], Cell::Text(t) if t.contains("소수") && t.contains("양해")));
+    assert_eq!(basis[0][0], txt(CRITERIA_SHEET));
+    assert_eq!(basis[2][0], txt("■ 유의사항"));
+    assert_eq!(basis[2][3], txt("■ 운행 시작ㆍ운행 종료 판정 방법 및 한계"));
     let words = ["불법", "교대", "오전", "오후", "미달"];
     for cell in grid.iter().flatten() {
         if let Cell::Text(t) | Cell::Formula(t) = cell {
