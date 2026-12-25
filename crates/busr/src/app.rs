@@ -1926,7 +1926,7 @@ fn record_table(ui: &mut Ui, id: &str, title: &str, rows: &[Row]) {
         ui.spacing_mut().item_spacing.y = 0.0;
         let row_h = ui.text_style_height(&TextStyle::Small) + 6.0;
         let k = text_k(ui);
-        let widths = [58.0 * k, 68.0 * k, 62.0 * k];
+        let widths = [58.0 * k, 68.0 * k, 86.0 * k];
         let head = ["시각", "노선", "차량번호", "상태"].map(bold);
         table_row(ui, row_h, &widths, head.to_vec(), true, false);
         if rows.is_empty() {
