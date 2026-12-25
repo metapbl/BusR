@@ -47,3 +47,4 @@
 - 2026-12-25 `.cargo/config.toml`로 Windows 실행 파일에 C 런타임을 넣음(D029, 3dd7497). release exe에 `VCRUNTIME140.dll`이 없고 이 PC에서 켜짐
 - 2026-12-25 프로그램·실행 파일 이름을 `BusR`로 바꿈(D030). README는 첫머리만, 받기 링크는 배포된 v1.23 파일 이름 그대로
 - 2026-12-26 Windows 실행 파일에 아이콘을 넣음: DBR ce04141의 `build.rs`·`assets/bus.res`·`make_res.py`를 가져옴. 새 이름으로 VMware(macOS 26)에 설치·예약 중지·다시 열기와 공동배차 회사 표시를 확인
+- 2026-12-26 버스회사 표를 켤 때 하루에 한 번 받게 하고 한 번 더 받기·경고 문구를 고침(D031)

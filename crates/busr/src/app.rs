@@ -428,7 +428,7 @@ impl App {
 
         let (tx, updates) = mpsc::channel();
         let repaint = ctx.clone();
-        let session = Session::new(
+        let mut session = Session::new(
             Client::new(BASE_URL, "", "", TIMEOUT),
             Settings {
                 dir,
@@ -445,6 +445,7 @@ impl App {
             }),
         );
         let (commands, rx) = mpsc::channel();
+        session.update_corps();
         let worker = Some(session.spawn(rx));
         Self {
             ctx,

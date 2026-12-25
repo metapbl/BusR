@@ -8,9 +8,11 @@ use std::fs;
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use calamine::{Data, Reader, Xlsx};
-use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
+use chrono::{DateTime, Local, NaiveDateTime};
 
 /// 받은 엑셀의 파일 이름 (실행 파일 폴더)
 pub const FILE: &str = "서울시버스노선기본정보.xlsx";
@@ -18,8 +20,8 @@ const BUILT_IN: &[u8] = include_bytes!("../data/서울시버스노선기본정�
 /// 게시 페이지. 주소는 늘 같고 파일 번호만 바뀐다
 const PAGE: &str = "https://data.seoul.go.kr/dataList/OA-15066/F/1/datasetView.do";
 const DOWNLOAD: &str = "https://datafile.seoul.go.kr/bigfile/iot/inf/nio_download.do?useCache=false&infId=OA-15066&infSeq=1&seq=";
-/// 새 판을 받는 간격
-const MONTH: TimeDelta = TimeDelta::days(30);
+/// 사이트가 잠깐 이상한 응답을 줄 때 다시 받기까지 쉬는 시간
+const RETRY: Duration = Duration::from_secs(10);
 /// 받을 크기 상한 (2026-11월판 약 0.2MB)
 const MAX_BYTES: u64 = 5_000_000;
 /// 이보다 노선이 적으면 형식이 바뀐 것으로 본다 (2026-11월판 720개)
@@ -77,13 +79,13 @@ pub fn load(dir: &Path) -> Corps {
         .unwrap_or_default()
 }
 
-/// 새 판을 받을 때가 됐는지: 받아 둔 표가 없거나 한 달이 지났다.
+/// 새 판을 받을 때가 됐는지: 받아 둔 표가 없거나 오늘 받은 것이 아니다 (D031).
 #[must_use]
 pub fn due(dir: &Path, now: NaiveDateTime) -> bool {
     fs::metadata(dir.join(FILE))
         .and_then(|m| m.modified())
         .map_or(true, |t| {
-            now - DateTime::<Local>::from(t).naive_local() >= MONTH
+            DateTime::<Local>::from(t).date_naive() != now.date()
         })
 }
 
@@ -100,14 +102,29 @@ pub fn store(dir: &Path, bytes: &[u8]) -> io::Result<()> {
         })
 }
 
-/// 게시 페이지에서 가장 새 파일을 찾아 받는다. 최대 40초쯤 걸려 따로 도는 스레드에서 부른다.
+/// 새 표를 받는다. 안 되면 잠시 뒤 한 번 더. 최대 90초쯤 걸려 따로 도는 스레드에서 부른다.
 ///
 /// # Errors
-/// 접속 실패, 페이지에서 파일 번호를 찾지 못함.
+/// 두 번 모두 접속 실패, 페이지에서 파일 번호를 찾지 못함, 받은 것이 회사 표가 아님.
 pub fn download() -> Result<Vec<u8>, CorpError> {
+    twice(RETRY, fetch)
+}
+
+/// 실패하면 `wait`만큼 쉬고 한 번 더 한다.
+fn twice<T>(wait: Duration, f: impl Fn() -> Result<T, CorpError>) -> Result<T, CorpError> {
+    f().or_else(|_| {
+        thread::sleep(wait);
+        f()
+    })
+}
+
+/// 게시 페이지에서 가장 새 파일을 찾아 받는다.
+fn fetch() -> Result<Vec<u8>, CorpError> {
     let page = get(PAGE).ok_or(CorpError::Network)?;
     let seq = newest(&String::from_utf8_lossy(&page)).ok_or(CorpError::Format)?;
-    get(&format!("{DOWNLOAD}{seq}")).ok_or(CorpError::Network)
+    let bytes = get(&format!("{DOWNLOAD}{seq}")).ok_or(CorpError::Network)?;
+    read(&bytes).ok_or(CorpError::Format)?;
+    Ok(bytes)
 }
 
 /// 페이지의 `downloadFile('75')` 가운데 가장 큰 번호.
@@ -152,6 +169,8 @@ fn get(url: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use chrono::TimeDelta;
+
     use super::*;
 
     #[test]
@@ -193,14 +212,16 @@ mod tests {
     }
 
     #[test]
-    fn corp_stored_table_is_used_for_a_month() {
+    fn corp_stored_table_is_used_for_the_day() {
         let dir = std::env::temp_dir().join(format!("busr_corp_{}", std::process::id()));
         fs::create_dir_all(&dir).expect("시험 폴더");
         let now = Local::now().naive_local();
         assert!(due(&dir, now), "받아 둔 표 없음");
         store(&dir, BUILT_IN).expect("쓰기");
-        assert!(!due(&dir, now + TimeDelta::days(29)));
-        assert!(due(&dir, now + TimeDelta::days(31)));
+        let got = fs::metadata(dir.join(FILE)).and_then(|m| m.modified());
+        let got = DateTime::<Local>::from(got.expect("파일 시각")).naive_local();
+        assert!(!due(&dir, got), "받은 날에는 다시 받지 않는다");
+        assert!(due(&dir, got + TimeDelta::days(1)));
         assert_eq!(
             fs::read_dir(&dir).expect("시험 폴더").count(),
             1,
@@ -209,6 +230,23 @@ mod tests {
         fs::write(dir.join(FILE), b"broken").expect("쓰기");
         assert_eq!(load(&dir).len(), 720, "깨지면 든 표로");
         fs::remove_dir_all(&dir).expect("시험 폴더");
+    }
+
+    #[test]
+    fn corp_download_is_tried_twice() {
+        for (good_at, want, calls) in [(1, Ok(1), 1), (2, Ok(2), 2), (3, Err(CorpError::Format), 2)]
+        {
+            let n = std::cell::Cell::new(0);
+            let got = twice(Duration::ZERO, || {
+                n.set(n.get() + 1);
+                if n.get() >= good_at {
+                    Ok(n.get())
+                } else {
+                    Err(CorpError::Format)
+                }
+            });
+            assert_eq!((got, n.get()), (want, calls));
+        }
     }
 
     /// 실제 사이트에 접속한다: `cargo test -p busr-core corp_real -- --ignored`

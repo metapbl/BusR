@@ -877,7 +877,7 @@ fn search_by_number_like_original() {
     routes(&server, "650", &[route("100100097", " 650 ", "영인운수")]);
     server.answer("getBusRouteList?1", FAIL.into());
     let mut rig = rig_with(&server, "search_number", || {
-        panic!("번호 검색은 표를 받지 않는다")
+        panic!("검색은 표를 받지 않는다")
     });
     let rows = search(&mut rig, "650").0.expect("검색 결과");
     let want = serde_json::json!({
@@ -926,6 +926,7 @@ fn search_by_company_finds_joint_routes_and_renames() {
     assert_eq!(names(search(&mut rig, "n").0), ["N37"]);
     assert_eq!(names(search(&mut rig, "bUs").0), ["N37"]);
     assert_eq!(search(&mut rig, "새이름").0, Ok(Vec::new()));
+    rig.session.update_corps();
     // 새 표가 오면 새 이름으로, API 회사로는 그대로 찾는다. 노선은 다시 부르지 않는다
     wait_corps(&mut rig, |rig, got| {
         assert!(got.is_empty(), "성공하면 알리지 않는다: {got:?}");
@@ -935,9 +936,10 @@ fn search_by_company_finds_joint_routes_and_renames() {
     assert_eq!(names(search(&mut rig, "태릉").0), ["8221"]);
     assert_eq!(server.count("getBusRouteList"), 10);
     assert!(rig.dir.join(corp::FILE).exists());
-    // 다음 실행: 받아 둔 표를 읽고 한 달 안에는 받지 않는다
-    let mut next = rig_with(&server, "search_corp_next", || panic!("한 달 안"));
+    // 다음 실행: 받아 둔 표를 읽고 같은 날에는 받지 않는다
+    let mut next = rig_with(&server, "search_corp_next", || panic!("같은 날"));
     std::fs::copy(rig.dir.join(corp::FILE), next.dir.join(corp::FILE)).expect("복사");
+    next.session.update_corps();
     assert_eq!(names(search(&mut next, "새이름").0), ["8221"]);
     for _ in 0..5 {
         next.session.poll();
@@ -960,6 +962,7 @@ fn search_keeps_old_table_when_download_fails() {
         let server = Server::start();
         routes(&server, "8", &[route("1", "8221", "태릉교통")]);
         let mut rig = rig_with(&server, &format!("search_fail_{name}"), download);
+        rig.session.update_corps();
         assert_eq!(names(search(&mut rig, "상진").0), ["8221"]);
         wait_corps(&mut rig, |_, got| match got {
             [] => false,
@@ -969,7 +972,7 @@ fn search_keeps_old_table_when_download_fails() {
             }
             other => panic!("{other:?}"),
         });
-        // 이번 실행에서는 다시 받지 않는다 (줄도 한 번만)
+        // 검색해도 다시 받지 않는다 (줄도 한 번만)
         assert_eq!(names(search(&mut rig, "상진").0), ["8221"]);
         thread::sleep(std::time::Duration::from_millis(100));
         rig.session.poll();

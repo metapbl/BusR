@@ -82,10 +82,10 @@ pub fn lines(update: &Update) -> Vec<String> {
             .into(),
         ],
         Update::CorpTableFailed(e) => vec![format!(
-            "[경고] 버스회사 표를 새로 받지 못해 있던 표를 씁니다 ({}). 계속되면 알려 주세요: https://github.com/metapbl/BusR/issues",
+            "[경고] 새 버스회사 표를 받지 못해 있던 표를 씁니다 ({}). 검색과 기록에는 문제없고 다음에 켤 때 다시 받습니다. 계속되면 알려 주세요: https://github.com/metapbl/BusR/issues",
             match e {
                 CorpError::Network => "서울 열린데이터광장 접속 실패",
-                CorpError::Format => "표 형식이 바뀜",
+                CorpError::Format => "받은 표를 읽지 못함",
                 CorpError::Write => "폴더에 쓰지 못함",
             }
         )],
@@ -427,7 +427,7 @@ mod tests {
     fn log_corp_table_failure_is_one_line_with_address() {
         let got = lines(&Update::CorpTableFailed(CorpError::Format));
         assert_eq!(got.len(), 1);
-        assert!(got[0].contains("표 형식이 바뀜"), "{got:?}");
+        assert!(got[0].contains("받은 표를 읽지 못함"), "{got:?}");
         assert!(
             got[0].ends_with("https://github.com/metapbl/BusR/issues"),
             "{got:?}"
