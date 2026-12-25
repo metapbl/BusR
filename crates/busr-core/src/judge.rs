@@ -127,6 +127,8 @@ pub struct Judge {
     trips: HashMap<(String, String), Trip>,
     /// 위치를 한 번이라도 받은 노선 ID (그때 본 버스는 1번째만 출발, DBR D094)
     watched: HashSet<String>,
+    /// 노선 ID → 버스가 0대가 된 시각. 버스가 보이면 지운다 (DBR D139)
+    empty_since: HashMap<String, NaiveDateTime>,
     /// 노선 ID → 한 바퀴 예상 초: 가장 최근 1번째 정류소 버스의 `lastStTm` (DBR D094 ③)
     full: HashMap<String, i64>,
     /// 노선 ID → 위치 조회를 다시 할 시각
@@ -145,6 +147,7 @@ impl Judge {
             last_logs: HashMap::new(),
             trips: HashMap::new(),
             watched: HashSet::new(),
+            empty_since: HashMap::new(),
             full: HashMap::new(),
             suspend_until: HashMap::new(),
             last_date: now.date(),
@@ -293,6 +296,7 @@ impl Judge {
         close_trips(&mut self.trips, &mut self.events, |_, t| t.overdue(now));
         self.trips.clear();
         self.watched.clear();
+        self.empty_since.clear();
         std::mem::take(&mut self.events)
     }
 
@@ -368,10 +372,12 @@ impl Judge {
         let first_look = self.watched.insert(rid.to_owned());
         let empty = buses.is_empty();
         if empty {
+            self.empty_since.entry(rid.to_owned()).or_insert(now);
             self.events.push(Event::MapCleared {
                 route: route.name.clone(),
             });
         } else {
+            self.empty_since.remove(rid);
             self.departures(route, &buses, now, first_look);
             // 구간 속도: 지도용 (원본도 판정에는 쓰지 않는다)
             let speeds = match self.fetch(api, Endpoint::Slst, &[("busRouteId", rid)]) {
@@ -499,12 +505,17 @@ impl Judge {
 
     /// 버스가 없을 때: 운행 시간(첫차 5분 전 ~ 막차 30분 뒤) 밖이면 첫차 5분 전까지 위치 조회를 멈춘다.
     /// 열린 바퀴가 있으면 마지막으로 본 뒤 남은 예상 시간+30분까지 종점 도착을 기다리고, 지나면 도착 누락 (DBR D093, DBR D099).
+    /// 버스 0대가 [`EMPTY`]만큼 이어지면 남은 시간과 상관없이 도착 누락 (DBR D139).
     fn suspend_if_closed(&mut self, api: &mut Client, route: &Route, now: NaiveDateTime) {
         if in_service(route, now) {
             return;
         }
+        let gone = self
+            .empty_since
+            .get(&route.id)
+            .is_some_and(|t| now - *t >= EMPTY);
         close_trips(&mut self.trips, &mut self.events, |k, t| {
-            k.0 == route.id && t.overdue(now)
+            k.0 == route.id && (gone || t.overdue(now))
         });
         if self
             .trips
@@ -636,6 +647,8 @@ const BACK: usize = 3;
 /// 한 바퀴 시간을 아직 모를 때(켠 직후) 이만큼 더 안 보였다가 나타나면 새 바퀴.
 /// 한 바퀴 시간은 이보다 짧게 보지 않는다 (DBR D134)
 const LATE: TimeDelta = TimeDelta::minutes(30);
+/// 운행 시간이 끝난 노선에서 버스 0대가 이만큼 이어지면 종점 도착을 더 기다리지 않는다 (DBR D139)
+const EMPTY: TimeDelta = TimeDelta::minutes(10);
 
 impl Trip {
     /// 종점에 도착할 시간(마지막으로 본 뒤 남은 예상 시간+[`LATE`])이 지났는가 (DBR D099, DBR D119)

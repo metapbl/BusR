@@ -986,6 +986,45 @@ fn service_end_waits_for_arrival_until_eta_plus_30_minutes() {
 }
 
 #[test]
+fn service_end_waits_at_most_10_minutes_after_route_is_empty() {
+    // 23:00 2번째에서 본 서울1(남은 180분)이 노선 중간에서 사라짐: 남은 시간과 상관없이 버스 0대가 10분 이어지면 끝낸다 (DBR D139)
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(23, 0));
+    init(&server, &mut client, &mut judge, &[("R1", "가")]);
+    // 23:20에 비었다가 23:25에 다시 보이면 10분을 새로 센다
+    for (m, seen) in [(0, true), (20, false), (25, true), (40, false), (49, false)] {
+        if seen {
+            server.expect(vec![
+                pos1_eta("R1", &[("서울1", "ST2", 180)]),
+                slst("R1"),
+                pos2("R1", &[]),
+            ]);
+        } else {
+            server.expect(closed_calls());
+        }
+        let events = judge.step(&mut client, at(23, m));
+        server.check("기다림");
+        assert_eq!(rows(&events), [], "23:{m}");
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::Suspended { .. })),
+            "23:{m}"
+        );
+    }
+    server.expect(closed_calls());
+    let events = judge.step(&mut client, at(23, 50));
+    server.check("23:50");
+    assert_eq!(
+        rows(&events),
+        [row("23:25", "종점도착 누락", "B (01002) · 2번째 정류소")]
+    );
+    assert!(
+        matches!(events.last(), Some(Event::Suspended { .. })),
+        "{events:?}"
+    );
+}
+
+#[test]
 fn stop_observes_only_trips_past_eta_plus_30_minutes() {
     // 13:50에 본 서울0(남은 120분): 15:50+30분 = 16:20 전에 끄면 운행 중이라 누락이 아니다 (DBR D119)
     for (stop, want) in [
