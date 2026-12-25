@@ -87,7 +87,7 @@ pub struct Route {
     pub rtype: String,
     /// 노선 길이 (`length` 글자 그대로)
     pub length: String,
-    /// 운수사 (`corpNm`, 없으면 서울시내버스)
+    /// 운수사 (`corpNm`, 없으면 서울시내버스. 공동배차 노선은 `Session`이 모든 회사로 바꾼다)
     pub corp: String,
     /// 정류소 수, 목록을 못 받으면 100 (도착 조회 구간 끝)
     stop_count: usize,

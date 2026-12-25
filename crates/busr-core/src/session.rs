@@ -202,7 +202,7 @@ pub struct Session {
     stop_at: Option<NaiveDateTime>,
     /// 회사 검색용 전체 노선. 처음 찾을 때 받아 켠 동안 다시 쓴다 (D024)
     all_routes: Option<AllRoutes>,
-    /// 회사 표. 처음 찾을 때 읽는다
+    /// 회사 표. 노선을 처음 불러오거나 찾을 때 읽는다
     corps: Option<Corps>,
     download: Download,
     /// 새 표를 이번 실행에서 받아 봤다 (한 번만)
@@ -581,7 +581,16 @@ impl Session {
     }
 
     fn send_events(&mut self, events: Vec<Event>) {
-        for e in events {
+        for mut e in events {
+            // API는 공동배차 노선도 회사를 하나만 준다. 전화번호는 회사마다 여럿이라 적지 않는다 (D027)
+            if let Event::RouteLoaded(r) = &mut e {
+                let corps = self
+                    .corps
+                    .get_or_insert_with(|| corp::load(&self.settings.dir));
+                if let Some(c) = corps.get(&r.name).filter(|c| c.len() > 1) {
+                    r.corp = format!("{} 공동배차", c.join(", "));
+                }
+            }
             self.send(Update::Judge(e));
         }
     }

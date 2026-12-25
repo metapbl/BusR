@@ -1002,6 +1002,37 @@ fn search_by_company_does_not_keep_partial_routes() {
     );
 }
 
+/// 공동배차 노선은 API가 준 회사 하나 대신 회사 표의 회사를 모두 (전화번호 없이), 다른 노선은 API 값 그대로 (D027)
+#[test]
+fn joint_route_shows_every_company() {
+    let server = Server::start();
+    one_route(&server, false);
+    let mut rig = Rig::new(&server, "joint_corps");
+    let pair = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+    let list = vec![pair("A", "9401"), pair("B", "143")];
+    rig.session.command(Command::LoadRoutes(list));
+    let (id, name) = pair("C", "101");
+    rig.session.command(Command::AddRoute { id, name });
+    let corps: Vec<String> = rig
+        .take()
+        .into_iter()
+        .filter_map(|u| {
+            let Update::Judge(Event::RouteLoaded(r)) = u else {
+                return None;
+            };
+            Some(r.corp)
+        })
+        .collect();
+    assert_eq!(
+        corps,
+        [
+            "동성교통, 남성버스 공동배차",
+            "서울시내버스",
+            "한성운수, 동아운수 공동배차"
+        ]
+    );
+}
+
 /// 체크를 풀었다 켠 노선은 목록의 제자리로, 지웠다 다시 넣은 노선은 맨 뒤로: 첫 노선이 파일 이름이 된다 (D012·D023)
 #[test]
 fn added_routes_keep_their_place() {
