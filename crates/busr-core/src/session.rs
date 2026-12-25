@@ -205,8 +205,6 @@ pub struct Session {
     /// 회사 표. 노선을 처음 불러오거나 찾을 때 읽는다
     corps: Option<Corps>,
     download: Download,
-    /// 새 표를 이번 실행에서 받아 봤다 (한 번만)
-    corp_tried: bool,
     corp_job: Option<JoinHandle<Result<Corps, CorpError>>>,
 }
 
@@ -230,7 +228,6 @@ impl Session {
             all_routes: None,
             corps: None,
             download: corp::download,
-            corp_tried: false,
             corp_job: None,
         }
     }
@@ -240,6 +237,21 @@ impl Session {
     pub fn with_download(mut self, download: Download) -> Self {
         self.download = download;
         self
+    }
+
+    /// 오늘 받은 회사 표가 없으면 새로 받기 시작한다. 프로그램을 켤 때 한 번 부른다 (D031).
+    /// 받는 동안 검색도 기록도 기다리지 않게 따로 돈다. 새 표는 그다음 검색과 노선 불러오기부터 쓴다.
+    pub fn update_corps(&mut self) {
+        if !corp::due(&self.settings.dir, (self.clock)()) {
+            return;
+        }
+        let (dir, download) = (self.settings.dir.clone(), self.download);
+        self.corp_job = Some(thread::spawn(move || {
+            let bytes = download()?;
+            let corps = corp::read(&bytes).ok_or(CorpError::Format)?;
+            corp::store(&dir, &bytes).or(Err(CorpError::Write))?;
+            Ok(corps)
+        }));
     }
 
     /// 스레드에서 명령을 받으며 돈다. 명령 채널이 닫혀도 `Quit`처럼 끝낸다.
@@ -399,17 +411,6 @@ impl Session {
         let corps = self.corps.get_or_insert_with(|| corp::load(dir));
         let rows = search::by_name(&all, corps, query);
         self.all_routes = Some(all);
-        // 받는 동안 검색도 기록도 기다리지 않게 따로 돈다. 새 표는 다음 검색부터
-        if !self.corp_tried && corp::due(dir, (self.clock)()) {
-            self.corp_tried = true;
-            let (dir, download) = (dir.clone(), self.download);
-            self.corp_job = Some(thread::spawn(move || {
-                let bytes = download()?;
-                let corps = corp::read(&bytes).ok_or(CorpError::Format)?;
-                corp::store(&dir, &bytes).or(Err(CorpError::Write))?;
-                Ok(corps)
-            }));
-        }
         Ok(rows)
     }
 
