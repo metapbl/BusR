@@ -1,7 +1,7 @@
 #!/bin/bash
-# 서울시내버스 노선 운행기록 수집 프로그램 — macOS 설치 (DBR D110). VMware 시험용 브랜치 vmtest (DBR D121)
+# BusR(서울시내버스 노선 운행기록 수집 프로그램) — macOS 설치 (DBR D110). VMware 시험용 브랜치 vmtest (DBR D121)
 #
-# 터미널에 한 줄을 붙여넣으면 이 Mac에서 직접 빌드해 홈 폴더의 "서울시내버스 운행기록"에 앱을 둔다:
+# 터미널에 한 줄을 붙여넣으면 이 Mac에서 직접 빌드해 홈 폴더의 "BusR"에 앱을 둔다:
 #   curl -fsSL https://raw.githubusercontent.com/metapbl/BusR/vmtest/install_mac.sh | bash
 #
 # - 관리자 암호를 쓰지 않는다. Rust는 임시 폴더에 받아 쓰고 끝나면 지운다.
@@ -13,9 +13,9 @@
 set -u
 
 REF="${BUSR_REF:-vmtest}"
-DEST="${HOME}/서울시내버스 운행기록"
-APP="${DEST}/서울시내버스 운행기록.app"
-EXE="Seoul_Bus_Drive_Recorder"
+DEST="${HOME}/BusR"
+APP="${DEST}/BusR.app"
+EXE="BusR"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 WORK=""
 
@@ -27,7 +27,6 @@ fail() {
 }
 
 need_closed() {
-    # 한글이 든 경로로는 켜진 앱을 못 찾아 영문 부분만 쓴다
     if pgrep -f "Contents/MacOS/${EXE}" >/dev/null; then
         fail "프로그램이 켜져 있습니다. 기록을 중지하고 프로그램을 끈 뒤 같은 줄을 다시 붙여넣으세요."
     fi
@@ -54,7 +53,7 @@ make_app() {
     local version
     version="$(sed -n 's/^version = "\([0-9.]*\).*/\1/p' crates/busr/Cargo.toml | head -n 1)"
     mkdir -p "$1/Contents/MacOS" "$1/Contents/Resources" &&
-        cp "${WORK}/target/release/busr" "$1/Contents/MacOS/${EXE}" &&
+        cp "${WORK}/target/release/${EXE}" "$1/Contents/MacOS/${EXE}" &&
         cp assets/bus.icns "$1/Contents/Resources/bus.icns" &&
         cat >"$1/Contents/Info.plist" <<PLIST &&
 <?xml version="1.0" encoding="UTF-8"?>
@@ -62,12 +61,12 @@ make_app() {
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>ko</string>
-    <key>CFBundleDisplayName</key><string>서울시내버스 운행기록</string>
+    <key>CFBundleDisplayName</key><string>BusR</string>
     <key>CFBundleExecutable</key><string>${EXE}</string>
     <key>CFBundleIconFile</key><string>bus.icns</string>
-    <key>CFBundleIdentifier</key><string>com.metapbl.seoulbusdriverecorder</string>
+    <key>CFBundleIdentifier</key><string>com.metapbl.busr</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleName</key><string>서울시내버스 운행기록</string>
+    <key>CFBundleName</key><string>BusR</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>${version}</string>
     <key>CFBundleVersion</key><string>${version}</string>
@@ -80,7 +79,7 @@ PLIST
 }
 
 # 새 앱을 임시 폴더에서 다 만든 뒤 설치된 앱의 속(Contents)만 바꾼다. 실패하면 이전 속을 되돌린다.
-# 앱 폴더째 바꾸면 켜져 있던 Finder가 지워진 앱을 기억해 더블클릭으로 "열 수 없습니다"(-10810)가 나온다
+# 앱 폴더째 바꾼 뒤 가끔 "열 수 없습니다"(-10810)가 나왔다. 원인은 모르고, 이것으로 막히는지도 확인 안 됨
 replace_app() {
     local made="${WORK}/${EXE}.app" new="${APP}/.new" old="${APP}/.old"
     make_app "${made}" || return 1
@@ -145,9 +144,9 @@ main() {
     say "앱을 설치합니다. (4/4)"
     mkdir -p "${DEST}" && replace_app || fail "앱을 ${DEST} 폴더에 두지 못했습니다. 남은 저장 공간을 확인하세요."
 
-    say "설치가 끝났습니다. 홈 폴더의 \"서울시내버스 운행기록\"에 있습니다."
+    say "설치가 끝났습니다. 홈 폴더의 \"BusR\"에 있습니다."
     echo "  기록 엑셀과 로그도 이 폴더에 생깁니다."
-    echo "  더블클릭으로 열리지 않으면 터미널에 killall Finder 를 넣고 다시 열어 보세요."
+    echo "  열리지 않으면 잠시 뒤 다시 열어 보세요. 계속 안 되면 Mac을 다시 시작해 보세요."
     open "${APP}" || echo "  앱을 열지 못했습니다. 폴더에서 직접 열어 주세요."
 }
 

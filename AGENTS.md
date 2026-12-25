@@ -1,5 +1,5 @@
 <!-- metarche -->
-# busr — 서울시내버스 운행기록 수집 프로그램
+# BusR — 서울시내버스 운행기록 수집 프로그램
 
 서울시 버스 노선(검색해서 여러 개 선택)의 출발·종료 시각을 서울시 API로 기록해 엑셀과 분석 탭을 만드는 데스크톱 프로그램. 파이썬 v1.24를 Rust로 옮기는 중. 자매 프로젝트 DBR(`../Daejin`, 대진여객판)의 Rust 코드를 복사해 시작했다. 자세한 것은 docs/PRD.md.
 
@@ -8,7 +8,7 @@
 - `docs/` — PRD·진행·결정. 서울시 API 활용가이드 docx와 노선·정류소 xlsx
 - `assets/` — 아이콘
 - `crates/busr-core/` — 판정·저장·분석 (화면 없음, 자동 테스트 대상). DBR `dbr-core` 복사, 8356a8a까지 따라감 (D002, D022)
-- `crates/busr/` — egui 화면과 실행 파일. DBR `dbr` 복사(8356a8a까지 따라감)를 서울판으로 바꾸는 중(계획 2). keyring `Seoul_Bus_Drive_Recorder`, ini `Seoul_Bus_Config.ini`(실행 파일 폴더, D018)
+- `crates/busr/` — egui 화면과 실행 파일(`BusR.exe`, D030). DBR `dbr` 복사(8356a8a까지 따라감)를 서울판으로 바꾸는 중(계획 2). keyring `Seoul_Bus_Drive_Recorder`, ini `Seoul_Bus_Config.ini`(실행 파일 폴더, D018)
 
 ## 명령
 - 전체 테스트: `cargo test --workspace` · 빠른 확인: `cargo check -p busr-core` · 테스트 하나: `cargo test -p busr-core {이름 일부}`

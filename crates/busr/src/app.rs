@@ -432,7 +432,7 @@ impl App {
             Client::new(BASE_URL, "", "", TIMEOUT),
             Settings {
                 dir,
-                program: format!("Seoul_Bus_Drive_Recorder v{}", env!("CARGO_PKG_VERSION")),
+                program: format!("BusR v{}", env!("CARGO_PKG_VERSION")),
                 interval: config.refresh_interval,
                 source_sheet: config.source_sheet,
                 rules: config.rules.iter().cloned().collect(),
@@ -1082,7 +1082,7 @@ impl App {
         match keepawake::Builder::default()
             .idle(true)
             .reason("버스 운행 기록 중")
-            .app_name("Seoul_Bus_Drive_Recorder")
+            .app_name("BusR")
             .app_reverse_domain("io.github.metapbl.busr")
             .create()
         {
