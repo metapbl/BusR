@@ -1,6 +1,6 @@
 //! 노선 분석이 원본 분석기와 같은지 (D020, D021): 바퀴별 운행·휴식은 서울버스운행분석기 v1.0(`*_분석완료.xlsx`)과,
 //! 불법 판정·교대·바퀴 수 미달은 시험용 운행 횟수·교대를 준 대진여객운행분석기 v2.4(`*_판정완료.xlsx`)와.
-//! 기준 파일은 `tools/make_analysis_golden.py`가 만든다(차량번호가 있어 커밋하지 않음, 이 PC에서만).
+//! 기준 파일은 파이썬 분석기로 만들어 둔 것이다(차량번호가 있어 커밋하지 않음, 이 PC에서만. 만든 도구는 `096e18e`의 `tools/make_analysis_golden.py`).
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -29,7 +29,7 @@ const DAYS: [(&str, usize); 5] = [
     ("운행기록_간선_650_외1_20261125", 0),
 ];
 
-/// v2.4 기준 파일을 만들 때 준 시험용 (하루 운행 횟수, 교대 회차): `tools/make_analysis_golden.py`의 `RULES`
+/// v2.4 기준 파일을 만들 때 준 시험용 (하루 운행 횟수, 교대 회차)
 fn default_rules() -> RouteRules {
     [("650", (5, 3)), ("9401", (5, 2))]
         .map(|(r, v)| (r.to_owned(), v))
