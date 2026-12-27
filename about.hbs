@@ -1,0 +1,21 @@
+BusR(서울시내버스 노선 운행기록 수집 프로그램) — 오픈소스 라이선스
+
+이 프로그램(MIT, MIT-LICENSE.txt)에 들어 있는 Rust 라이브러리와 그 라이선스 전문입니다.
+Rust 표준 라이브러리(MIT 또는 Apache-2.0)도 들어 있습니다.
+글꼴 라이선스: OFL-NotoSansKR.txt(저상 버스 아이콘), egui-fonts 폴더(화면 라이브러리 기본 글꼴)
+
+{{#each overview}}
+{{{name}}}: {{count}}
+{{/each}}
+
+{{#each licenses}}
+================================================================================
+{{{name}}} ({{id}})
+{{#each used_by}}
+  - {{{crate.name}}} {{crate.version}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}{{#if crate.authors}} — {{#each crate.authors}}{{{this}}}{{#unless @last}}, {{/unless}}{{/each}}{{/if}}
+{{/each}}
+================================================================================
+
+{{{text}}}
+
+{{/each}}
