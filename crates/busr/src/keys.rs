@@ -257,6 +257,20 @@ mod tests {
         assert!(store.items.borrow().is_empty());
     }
 
+    /// 실제 키체인에 저장·읽기·지우기. 앱이 쓰는 이름("main"·"back")은 건드리지 않는다.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "실제 키체인을 쓴다. GitHub의 Mac 서버에서 --ignored로 돌린다"]
+    fn keys_keychain_round_trip() {
+        const USER: &str = "test";
+        assert_eq!(Os.set(USER, &key('a')), Ok(()));
+        assert_eq!(Os.get(USER), Ok(Some(key('a'))));
+        assert_eq!(Os.set(USER, &key('b')), Ok(()));
+        assert_eq!(Os.get(USER), Ok(Some(key('b'))));
+        assert_eq!(Os.delete(USER), Ok(()));
+        assert_eq!(Os.get(USER), Ok(None));
+    }
+
     #[test]
     fn keys_store_failure_notices_and_no_key_in_ini() {
         let store = Fake {

@@ -2261,6 +2261,7 @@ fn os_text_scale() -> f32 {
 }
 
 /// `reg query` 출력의 `TextScaleFactor    REG_DWORD    0x96` 줄에서 배율 (1~2.25)
+#[cfg(any(windows, test))]
 fn parse_text_scale(out: &str) -> Option<f32> {
     let line = out.lines().find(|l| l.contains("TextScaleFactor"))?;
     let hex = line.split_whitespace().last()?.strip_prefix("0x")?;
