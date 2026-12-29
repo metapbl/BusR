@@ -117,6 +117,17 @@ fn sheets(path: &Path) -> Sheets {
         .collect()
 }
 
+/// 파이썬판 실시간 파일에서 부르지 않는 서비스 두 개(이름·주소 네 줄)를 뺀 것 (DBR D142)
+fn python_live(name: &str) -> Sheets {
+    let mut all = sheets(&fixture(name));
+    assert_eq!(all[0].0, SOURCE_SHEET);
+    let rows = &mut all[0].1;
+    let before = rows.len();
+    rows.retain(|r| !r[1].contains("15000314") && !r[1].contains("15000303"));
+    assert_eq!(before - rows.len(), 4);
+    all
+}
+
 fn names(path: &Path) -> Vec<String> {
     sheets(path).into_iter().map(|(n, ..)| n).collect()
 }
@@ -136,7 +147,7 @@ fn record_live_file_matches_python() {
         dir.join("운행기록_간선_650_20261209_033000.xlsx")
     );
     // 02:59:59는 전날(12-08) 시트, 03:00:00은 그날 시트
-    assert_eq!(sheets(rec.live_path()), sheets(&fixture("live/live.xlsx")));
+    assert_eq!(sheets(rec.live_path()), python_live("live/live.xlsx"));
     assert_eq!(
         fs::read_dir(&dir).unwrap().count(),
         1,
@@ -176,10 +187,7 @@ fn record_rollover_matches_python() {
     let mut raw = got.remove(2);
     raw.0 = "2026-12-08".into();
     assert_eq!(raw, sheets(&fixture("live/done.xlsx"))[1]);
-    assert_eq!(
-        sheets(rec.live_path()),
-        sheets(&fixture("live/live_empty.xlsx"))
-    );
+    assert_eq!(sheets(rec.live_path()), python_live("live/live_empty.xlsx"));
     assert!(
         rec.rollover(at("2026-12-09 10:00:10"), &RouteRules::new())
             .unwrap()

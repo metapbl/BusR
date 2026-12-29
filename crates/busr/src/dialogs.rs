@@ -788,20 +788,6 @@ pub const INFO: [(&str, &[&[Span]]); 3] = [
             &[
                 Text("  · "),
                 Link(
-                    "서울특별시_버스도착정보조회 서비스",
-                    "https://www.data.go.kr/data/15000314/openapi.do",
-                ),
-            ],
-            &[
-                Text("  · "),
-                Link(
-                    "서울특별시_정류소정보조회 서비스",
-                    "https://www.data.go.kr/data/15000303/openapi.do",
-                ),
-            ],
-            &[
-                Text("  · "),
-                Link(
                     "서울특별시_노선정보조회 서비스",
                     "https://www.data.go.kr/data/15000193/openapi.do",
                 ),
@@ -1494,8 +1480,8 @@ mod tests {
                 kept += 1;
             }
         }
-        // 이용 안내 4 + 오픈소스 1 + 출처 7
-        assert_eq!(kept, 12);
+        // 이용 안내 4 + 오픈소스 1 + 출처 5 (쓰지 않는 서비스 두 개는 뺐다, DBR D142)
+        assert_eq!(kept, 10);
         // 원본에 있던 Qt LGPL 단락과 Fernet 암호화 안내는 없다
         let all: String = INFO
             .iter()
@@ -1503,11 +1489,9 @@ mod tests {
             .collect();
         assert!(original.contains("GNU LGPL v3") && !all.contains("LGPL"));
         assert!(original.contains("암호화되어 보관") && !all.contains("암호화"));
-        // 원본에서 링크였던 주소는 모두 링크로 남았다
+        // 남긴 주소는 원본처럼 모두 링크다
         for url in [
             "https://www.data.go.kr/data/15000332/openapi.do",
-            "https://www.data.go.kr/data/15000314/openapi.do",
-            "https://www.data.go.kr/data/15000303/openapi.do",
             "https://www.data.go.kr/data/15000193/openapi.do",
             "https://ccl.cckorea.org/about/",
         ] {

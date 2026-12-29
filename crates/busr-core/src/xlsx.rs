@@ -1409,8 +1409,8 @@ fn write_merged(
     Ok(())
 }
 
-/// 출처 시트의 두 열 (원본 【6-44】).
-fn source_rows(src: &Source) -> [(String, String); 21] {
+/// 출처 시트의 두 열 (원본 【6-44】). 데이터셋은 실제로 부르는 두 서비스만 (DBR D142)
+fn source_rows(src: &Source) -> [(String, String); 17] {
     [
         ("■ 출처 표시", ""),
         ("출처", "서울특별시(미래첨단교통과)"),
@@ -1425,10 +1425,6 @@ fn source_rows(src: &Source) -> [(String, String); 21] {
             "서울특별시_버스위치정보조회 서비스 (15000332)",
         ),
         ("", "https://www.data.go.kr/data/15000332/openapi.do"),
-        ("", "서울특별시_버스도착정보조회 서비스 (15000314)"),
-        ("", "https://www.data.go.kr/data/15000314/openapi.do"),
-        ("", "서울특별시_정류소정보조회 서비스 (15000303)"),
-        ("", "https://www.data.go.kr/data/15000303/openapi.do"),
         ("", "서울특별시_노선정보조회 서비스 (15000193)"),
         ("", "https://www.data.go.kr/data/15000193/openapi.do"),
         ("", ""),
