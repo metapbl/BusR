@@ -119,6 +119,14 @@ fn event_line(e: &Event) -> Option<String> {
             "☆ {} {} → [종점도착 누락] 마지막 확인 {} {}",
             r.route, r.car, r.stop, r.time
         ),
+        Event::DepartureFixed { old, new } => format!(
+            "[고침] {} {} → 출발 {} → {} {} (차고지에서 일찍 잡힘)",
+            old.route, old.car, old.time, new.stop, new.time
+        ),
+        Event::DepartureCancelled(r) => format!(
+            "[지움] {} {} → 출발 {} (첫 정류소를 떠나지 않음)",
+            r.route, r.car, r.time
+        ),
         Event::Suspended { route, first } => {
             format!("[정지] {route} 운행 종료 → 첫차 {first} 5분 전까지 POS 정지")
         }
@@ -322,7 +330,7 @@ mod tests {
         let now = NaiveDate::from_ymd_opt(2026, 12, 9)
             .and_then(|d| d.and_hms_opt(10, 0, 0))
             .expect("시각");
-        let write_error = Recorder::new(&missing, "간선_650", now, None)
+        let write_error = Recorder::new(&missing, "간선_650", now, false)
             .save(now)
             .expect_err("없는 폴더");
         let analyze_error = analyze(Vec::new(), &[], &RouteRules::new()).expect_err("빈 기록");
@@ -447,6 +455,31 @@ mod tests {
             lines(&Update::Judge(Event::Observed(record))),
             [
                 "☆ 143 서울74사1234 → [종점도착 누락] 마지막 확인 C (01003) · 3번째 정류소 2026-12-09 14:00:00"
+            ]
+        );
+    }
+
+    #[test]
+    fn fixed_departure_log_line() {
+        let record = Record {
+            time: "2026-12-09 14:00:00".into(),
+            kind: "운행시작".into(),
+            stop: "A (01001)".into(),
+            route: "143".into(),
+            car: "서울74사1234".into(),
+        };
+        assert_eq!(
+            lines(&Update::Judge(Event::DepartureCancelled(record.clone()))),
+            ["[지움] 143 서울74사1234 → 출발 2026-12-09 14:00:00 (첫 정류소를 떠나지 않음)"]
+        );
+        let new = Record {
+            time: "2026-12-09 14:24:00".into(),
+            ..record.clone()
+        };
+        assert_eq!(
+            lines(&Update::Judge(Event::DepartureFixed { old: record, new })),
+            [
+                "[고침] 143 서울74사1234 → 출발 2026-12-09 14:00:00 → A (01001) 2026-12-09 14:24:00 (차고지에서 일찍 잡힘)"
             ]
         );
     }

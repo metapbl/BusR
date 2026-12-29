@@ -4,7 +4,7 @@
 //! 도착: 운행 중인 바퀴의 버스가 종점에 있으면 운행종료 (30분 안 중복 없음). 운행 시간이 끝난 노선은 첫차 5분 전까지
 //! 위치를 묻지 않는다.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 
@@ -37,6 +37,10 @@ pub enum Event {
     Record { record: Record, status: String },
     /// 도착을 놓친 바퀴 (DBR D093): 마지막으로 본 시각·정류소(순번). `kind`는 "종점도착 누락"
     Observed(Record),
+    /// 이미 알린 운행시작 `old`가 차고지에서 일찍 잡힌 것이어서 `new`로 고친다 (DBR D145, DBR D148)
+    DepartureFixed { old: Record, new: Record },
+    /// 이미 알린 운행시작이 1번째 정류소를 떠나지 않아 지운다 (DBR D147)
+    DepartureCancelled(Record),
     /// 운행이 끝나 첫차 `first` 5분 전까지 위치 조회를 멈춘다
     Suspended { route: String, first: String },
     /// 모든 인증키가 호출 한도를 넘었다 (하루 1회)
@@ -125,8 +129,8 @@ pub struct Judge {
     last_logs: HashMap<(String, String), NaiveDateTime>,
     /// (노선 ID, 차량번호) → 바퀴 상태 (DBR D094)
     trips: HashMap<(String, String), Trip>,
-    /// 위치를 한 번이라도 받은 노선 ID (그때 본 버스는 1번째만 출발, DBR D094)
-    watched: HashSet<String>,
+    /// 위치를 한 번이라도 받은 노선 ID (그때 본 버스는 1번째만 출발, DBR D094) → 끊김 없이 받아 온 (처음, 마지막) 시각 (DBR D147)
+    watched: HashMap<String, (NaiveDateTime, NaiveDateTime)>,
     /// 노선 ID → 버스가 0대가 된 시각. 버스가 보이면 지운다 (DBR D139)
     empty_since: HashMap<String, NaiveDateTime>,
     /// 노선 ID → 한 바퀴 예상 초: 가장 최근 1번째 정류소 버스의 `lastStTm` (DBR D094 ③)
@@ -146,7 +150,7 @@ impl Judge {
             routes: Vec::new(),
             last_logs: HashMap::new(),
             trips: HashMap::new(),
-            watched: HashSet::new(),
+            watched: HashMap::new(),
             empty_since: HashMap::new(),
             full: HashMap::new(),
             suspend_until: HashMap::new(),
@@ -293,7 +297,7 @@ impl Judge {
     /// 기록 중지·프로그램 종료: 도착할 시간이 지난 바퀴만 도착 누락으로 남기고 바퀴 상태를 비운다 (DBR D119).
     /// 다시 시작하면 노선 위치를 처음 받는 것과 같다 (DBR D093, DBR D094).
     pub fn finish(&mut self, now: NaiveDateTime) -> Vec<Event> {
-        close_trips(&mut self.trips, &mut self.events, |_, t| t.overdue(now));
+        self.close_trips(now, |_, t| t.overdue(now));
         self.trips.clear();
         self.watched.clear();
         self.empty_since.clear();
@@ -336,9 +340,7 @@ impl Judge {
         // (DBR D093, DBR D030: 원본 운행 중 목록과 같은 시간)
         let day_start = business_day_of(now).and_time(DAY_START);
         let stale = |t: &Trip| now - t.seen >= TimeDelta::hours(6);
-        close_trips(&mut self.trips, &mut self.events, |_, t| {
-            t.seen < day_start || stale(t)
-        });
+        self.close_trips(now, |_, t| t.seen < day_start || stale(t));
         self.trips.retain(|_, t| !stale(t));
         // DBR D030: 30분 지난 중복 방지 기록은 원본에서도 없는 것과 같다
         self.last_logs
@@ -369,7 +371,10 @@ impl Judge {
             Reply::NoData => Vec::new(),
             Reply::Items(items) => items,
         };
-        let first_look = self.watched.insert(rid.to_owned());
+        let since = self.watched.get(rid).copied();
+        let first_look = since.is_none();
+        let since = since.filter(|w| now - w.1 <= EARLY).map_or(now, |w| w.0);
+        self.watched.insert(rid.to_owned(), (since, now));
         let empty = buses.is_empty();
         if empty {
             self.empty_since.entry(rid.to_owned()).or_insert(now);
@@ -427,6 +432,7 @@ impl Judge {
             trip.seen = now;
             trip.eta = 0;
             trip.arrived = true;
+            trip.start = None;
             let status = format!("[{}({}) 도착]", route.last.name, route.last.ars);
             let place = format!("{} ({})", route.last.name, route.last.ars);
             self.record(true, bus, route, place, status, now);
@@ -477,11 +483,22 @@ impl Judge {
                 route: route.name.clone(),
                 car: car.to_owned(),
             };
+            let mut start = None;
+            if at == 0 {
+                start = if new_trip {
+                    Some(last.time.clone())
+                } else {
+                    prev.and_then(|t| t.start.clone())
+                };
+            } else if !new_trip && let Some(fixed) = prev.and_then(|t| t.early(at, eta, &last)) {
+                self.events.push(fixed);
+            }
             let trip = Trip {
                 at,
                 seen: now,
                 eta,
                 arrived,
+                start,
                 last,
             };
             // 도착 없이 새 바퀴가 되면 지난 바퀴는 도착 누락 (DBR D093, DBR D094 ②·③)
@@ -489,7 +506,8 @@ impl Judge {
                 && new_trip
                 && !old.arrived
             {
-                self.events.push(Event::Observed(old.last));
+                self.events
+                    .push(old.close(self.watched.get(&route.id), now));
             }
             if !new_trip || (first_look && at >= FIRST_LOOK_STOPS) {
                 continue;
@@ -503,6 +521,25 @@ impl Judge {
         }
     }
 
+    /// `pick`이 고른 열린 바퀴를 닫는다 (DBR D093, DBR D147). 시각·차량 순으로 알린다.
+    /// 출발을 지운 바퀴는 없던 것이므로 상태도 지운다.
+    fn close_trips(&mut self, now: NaiveDateTime, pick: impl Fn(&(String, String), &Trip) -> bool) {
+        let mut closed = Vec::new();
+        let watched = &self.watched;
+        self.trips.retain(|k, t| {
+            if t.arrived || !pick(k, t) {
+                return true;
+            }
+            t.arrived = true;
+            let event = t.close(watched.get(&k.0), now);
+            let keep = matches!(event, Event::Observed(_));
+            closed.push(((t.last.time.clone(), t.last.car.clone()), event));
+            keep
+        });
+        closed.sort_by(|a, b| a.0.cmp(&b.0));
+        self.events.extend(closed.into_iter().map(|(_, e)| e));
+    }
+
     /// 버스가 없을 때: 운행 시간(첫차 5분 전 ~ 막차 30분 뒤) 밖이면 첫차 5분 전까지 위치 조회를 멈춘다.
     /// 열린 바퀴가 있으면 마지막으로 본 뒤 남은 예상 시간+30분까지 종점 도착을 기다리고, 지나면 도착 누락 (DBR D093, DBR D099).
     /// 버스 0대가 [`EMPTY`]만큼 이어지면 남은 시간과 상관없이 도착 누락 (DBR D139).
@@ -514,9 +551,7 @@ impl Judge {
             .empty_since
             .get(&route.id)
             .is_some_and(|t| now - *t >= EMPTY);
-        close_trips(&mut self.trips, &mut self.events, |k, t| {
-            k.0 == route.id && (gone || t.overdue(now))
-        });
+        self.close_trips(now, |k, t| k.0 == route.id && (gone || t.overdue(now)));
         if self
             .trips
             .iter()
@@ -614,30 +649,14 @@ struct Trip {
     eta: i64,
     /// 이 바퀴의 도착을 기록함(또는 도착 누락으로 닫음)
     arrived: bool,
+    /// 1번째 정류소에서 운행시작으로 적은 시각. 2번째 이후에서 보이거나 도착하면 비운다 (DBR D145)
+    start: Option<String>,
     /// 마지막으로 본 곳. 도착을 놓치면 이것을 도착 누락으로 남긴다 (DBR D093)
     last: Record,
 }
 
 /// 영업일이 바뀌는 시각 (`day::business_day_of`)
 const DAY_START: NaiveTime = NaiveTime::from_hms_opt(3, 0, 0).expect("03:00");
-
-/// `pick`이 고른 열린 바퀴를 도착 누락으로 닫는다 (DBR D093). 시각·차량 순으로 알린다.
-fn close_trips(
-    trips: &mut HashMap<(String, String), Trip>,
-    events: &mut Vec<Event>,
-    pick: impl Fn(&(String, String), &Trip) -> bool,
-) {
-    let mut closed: Vec<Record> = trips
-        .iter_mut()
-        .filter(|(k, t)| !t.arrived && pick(k, t))
-        .map(|(_, t)| {
-            t.arrived = true;
-            t.last.clone()
-        })
-        .collect();
-    closed.sort_by(|a, b| (&a.time, &a.car).cmp(&(&b.time, &b.car)));
-    events.extend(closed.into_iter().map(Event::Observed));
-}
 
 /// 노선 위치를 처음 받을 때 출발로 남기는 정류소 수 (1번째만)
 const FIRST_LOOK_STOPS: usize = 1;
@@ -649,11 +668,31 @@ const BACK: usize = 3;
 const LATE: TimeDelta = TimeDelta::minutes(30);
 /// 운행 시간이 끝난 노선에서 버스 0대가 이만큼 이어지면 종점 도착을 더 기다리지 않는다 (DBR D139)
 const EMPTY: TimeDelta = TimeDelta::minutes(10);
+/// 운행시작으로 적은 뒤 이보다 오래 1번째 정류소를 떠나지 않았으면 차고지에서 일찍 잡힌 것 (DBR D145).
+/// 노선 위치를 이보다 오래 못 받았으면 끊긴 것 (DBR D147).
+/// 1번째 다음에 3·4번째에서 잡히면, 지난 시간이 줄어든 남은 예상 시간보다 이만큼 넘게 길 때 일찍 잡힌 것 (DBR D148).
+/// 정상 버스는 그 차이가 5.0분 이하(5번째부터는 이 값에 가까워 보지 않는다)
+const EARLY: TimeDelta = TimeDelta::minutes(10);
 
 impl Trip {
     /// 종점에 도착할 시간(마지막으로 본 뒤 남은 예상 시간+[`LATE`])이 지났는가 (DBR D099, DBR D119)
     fn overdue(&self, now: NaiveDateTime) -> bool {
         now >= self.seen + TimeDelta::seconds(self.eta.max(0)) + LATE
+    }
+
+    /// 도착 없이 닫는 바퀴: 도착 누락 (DBR D093). 1번째 정류소를 떠나는 것을 못 본 채 끝났으면 차고지에서 잘못 잡힌
+    /// 출발이므로 지운다 (DBR D147). 그동안 노선 위치를 [`EARLY`]보다 오래 못 받았으면 떠났을 수 있어 지우지 않는다.
+    /// `watched`: 노선 위치를 끊김 없이 받아 온 (처음, 마지막) 시각.
+    fn close(&self, watched: Option<&(NaiveDateTime, NaiveDateTime)>, now: NaiveDateTime) -> Event {
+        let sure = watched.is_some_and(|w| w.0 <= self.seen && now - w.1 <= EARLY);
+        match &self.start {
+            Some(start) if sure => Event::DepartureCancelled(Record {
+                time: start.clone(),
+                kind: "운행시작".to_owned(),
+                ..self.last.clone()
+            }),
+            _ => Event::Observed(self.last.clone()),
+        }
     }
 
     /// `at`에서 다시 본 버스가 새 바퀴인가 (DBR D094). `full`: 노선 한 바퀴 예상 초.
@@ -666,6 +705,34 @@ impl Trip {
         let back = at + BACK <= self.at && gone >= TimeDelta::seconds(self.eta / 2);
         let long = full.map_or(TimeDelta::seconds(self.eta) + LATE, TimeDelta::seconds);
         back || gone > long.max(LATE)
+    }
+
+    /// 1번째 정류소에 있던 버스를 `at`(2번째 이후)에서 `seen`으로 보았을 때, 적은 출발이 [`EARLY`]보다 일렀으면 고친다.
+    /// 떠난 때는 1번째에 마지막으로 잡힌 때 (DBR D145). 그 뒤 2번째까지, 또는 3·4번째까지 가는 데 걸릴 시간보다
+    /// 오래 안 보였으면 그사이 차고지에 있던 것이므로 지금 잡힌 정류소와 시각 (DBR D148).
+    /// `eta`: 지금 남은 예상 초. 1번째에서보다 늘었으면 믿을 수 없는 값이라 비교하지 않는다.
+    fn early(&self, at: usize, eta: i64, seen: &Record) -> Option<Event> {
+        let start = self.start.as_ref()?;
+        let parse = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").ok();
+        let (first, last) = (parse(start)?, parse(&self.last.time)?);
+        let away = parse(&seen.time)? - last;
+        let hidden = match at {
+            1 => away > EARLY,
+            2 | 3 => eta <= self.eta && away - TimeDelta::seconds(self.eta - eta) > EARLY,
+            _ => false,
+        };
+        let departure = |r: &Record| Record {
+            kind: "운행시작".to_owned(),
+            ..r.clone()
+        };
+        let new = departure(if hidden { seen } else { &self.last });
+        (parse(&new.time)? - first > EARLY).then(|| Event::DepartureFixed {
+            old: Record {
+                time: start.clone(),
+                ..departure(&self.last)
+            },
+            new,
+        })
     }
 }
 

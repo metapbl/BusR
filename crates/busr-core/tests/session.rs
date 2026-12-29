@@ -189,7 +189,6 @@ impl Rig {
             Client::new(&server.base, "KEY1", "", TIMEOUT),
             Settings {
                 dir: dir.clone(),
-                program: "Seoul_Bus_Drive_Recorder 시험".into(),
                 interval: 25,
                 source_sheet: false,
                 rules: RouteRules::new(),
@@ -502,7 +501,6 @@ fn runs_on_its_own_thread() {
         Client::new(&server.base, "KEY1", "", TIMEOUT),
         Settings {
             dir: dir.clone(),
-            program: String::new(),
             interval: 25,
             source_sheet: false,
             rules: RouteRules::new(),
@@ -1082,7 +1080,6 @@ fn schedule_waits_for_queued_routes() {
         Client::new(&server.base, "KEY1", "", TIMEOUT),
         Settings {
             dir: dir.clone(),
-            program: String::new(),
             interval: 25,
             source_sheet: false,
             rules: RouteRules::new(),

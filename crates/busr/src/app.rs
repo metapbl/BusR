@@ -16,6 +16,7 @@ use busr_core::config::{Config, Theme};
 use busr_core::judge::Event;
 use busr_core::record::{Done, ReanalyzeError};
 use busr_core::session::{Command, Session, Settings, Update};
+use busr_core::xlsx::Record;
 use chrono::{Local, NaiveDateTime, TimeDelta};
 use eframe::egui::{
     self, Align, CentralPanel, Color32, CornerRadius, FontData, FontDefinitions, FontFamily,
@@ -432,7 +433,6 @@ impl App {
             Client::new(BASE_URL, "", "", TIMEOUT),
             Settings {
                 dir,
-                program: format!("BusR v{}", env!("CARGO_PKG_VERSION")),
                 interval: config.refresh_interval,
                 source_sheet: config.source_sheet,
                 rules: config.rules.iter().cloned().collect(),
@@ -550,6 +550,22 @@ impl App {
         }
     }
 
+    /// 출발 표에서 일찍 잡힌 출발 `old`를 `new`로 고치거나(DBR D145), 없으면 그 줄을 지운다(DBR D147).
+    fn fix_departure(&mut self, old: &Record, new: Option<Record>) {
+        let same = |r: &Row| r.time == old.time && r.route == old.route && r.car == old.car;
+        let Some(i) = self.departs.iter().rposition(same) else {
+            return;
+        };
+        let Some(new) = new else {
+            self.departs.remove(i);
+            return;
+        };
+        if new.stop != old.stop {
+            self.departs[i].status = format!("[{} 출발]", new.stop);
+        }
+        self.departs[i].time = new.time;
+    }
+
     #[expect(clippy::too_many_lines, reason = "알림 종류마다 한 갈래")]
     fn handle_updates(&mut self) {
         while let Ok(update) = self.updates.try_recv() {
@@ -594,6 +610,12 @@ impl App {
                     } else {
                         self.arrives.push(row);
                     }
+                }
+                Update::Judge(Event::DepartureFixed { old, new }) => {
+                    self.fix_departure(&old, Some(new));
+                }
+                Update::Judge(Event::DepartureCancelled(record)) => {
+                    self.fix_departure(&record, None);
                 }
                 Update::Started { path, .. } => {
                     self.starting = false;

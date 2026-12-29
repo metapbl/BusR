@@ -66,13 +66,6 @@ pub const INFO_SHEET: &str = "수집 출처 및 판정 기준";
 /// 출처를 끈 `_완료`의 판정 기준 시트 이름 (DBR D124)
 pub const CRITERIA_SHEET: &str = "판정 기준";
 
-/// 출처 시트에 넣는 값 (원본 【6-44】 `_write_source_sheet`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Source {
-    /// "수집 프로그램" 칸, 예: `BusR v2.0.0`
-    pub program: String,
-}
-
 /// `_완료` 노선 탭 맨 위 노선 정보 (DBR D101). 기록 중 판정이 받은 값.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RouteInfo {
@@ -1019,13 +1012,13 @@ pub fn write_live(
     sheets: &[(String, Vec<&Record>)],
     observed: &[&Record],
     analysis: Option<&Analysis>,
-    source: Option<&Source>,
+    source: bool,
     path: &Path,
 ) -> Result<(), rust_xlsxwriter::XlsxError> {
     let mut wb = Workbook::new();
     // 실시간 파일은 원본처럼 출처가 맨 앞
-    if let (Some(src), None) = (source, analysis) {
-        write_source_sheet(&mut wb, src)?;
+    if source && analysis.is_none() {
+        write_source_sheet(&mut wb)?;
     }
     if let Some(analysis) = analysis {
         // 첫 데이터 시트의 열 폭을 이어받는다 (원본 v2.4는 원본 파일의 열 폭을 복사)
@@ -1076,7 +1069,7 @@ pub fn write_live(
     }
     match (analysis.map(|a| a.form), source) {
         (Some(Form::Trips), _) => write_criteria_sheet(&mut wb, source)?,
-        (Some(Form::V24), Some(src)) => write_source_sheet(&mut wb, src)?,
+        (Some(Form::V24), true) => write_source_sheet(&mut wb)?,
         _ => {}
     }
     wb.save(path)
@@ -1121,6 +1114,65 @@ fn text_width(s: &str) -> usize {
 /// 칸 하나: (이름표, 차지하는 줄 수, 글). 이름표가 `■`로 시작하면 항목 제목, 비면 윗줄 이름표에 이어진다.
 /// 합친 칸은 엑셀이 높이를 맞춰 주지 않아 줄 수를 미리 정한다. 글이나 [`INFO_WIDTHS`]를 바꾸면 엑셀에서 잘리지 않는지 본다.
 type Block = (&'static str, u32, &'static str);
+
+/// 출처를 켰을 때 수집 방법 맨 앞: 부르는 API와 수집 판정 (DBR D146). 판정을 바꾸면 함께 고친다
+const METHOD: [Block; 11] = [
+    (
+        "수집 API",
+        1,
+        "getBusPosByRtid : 마지막으로 지난 정류소(lastStnId), 종점까지 남은 시간(lastStTm) → 운행 시작 판정",
+    ),
+    (
+        "",
+        1,
+        "getBusPosByRouteSt : 마지막으로 지난 정류소(lastStnId) → 운행 종료 판정",
+    ),
+    (
+        "",
+        1,
+        "getStaionByRoute : 정류소 순번(seq), ID(station), 이름(stationNm), 번호(arsId) → 첫 정류소와 종점",
+    ),
+    (
+        "",
+        1,
+        "getRouteInfo : 노선 종류(routeType), 길이(length), 첫차(firstBusTm), 막차(lastBusTm)",
+    ),
+    (
+        "",
+        1,
+        "getBusRouteList : 노선 번호(busRouteNm), 노선 ID(busRouteId) → 기록할 노선 찾기",
+    ),
+    (
+        "",
+        1,
+        "차량번호(plainNo)와 시각(dataTm)은 버스 위치를 주는 위의 두 API에서 함께 받습니다.",
+    ),
+    (
+        "운행 시작",
+        2,
+        "getBusPosByRtid API 호출에서 버스의 lastStTm 값이 0보다 큰 것이 바퀴마다 최초로 확인된 때를 운행 시작으로 적습니다.",
+    ),
+    (
+        "시작 시각\n고침",
+        3,
+        "운행 시작으로 적은 뒤 10분 넘게 첫 정류소를 떠나지 않은 버스는, 실제로는 출발하지 않았지만 차고지에서 일찍 잡힌 것으로 보고, 첫 정류소에 마지막으로 잡힌 시각으로 고칩니다.\n그 뒤 2~4번째 정류소에서 처음 잡히면 그 시각으로 고치고, 끝내 떠나지 않은 버스의 운행 시작은 지웁니다.",
+    ),
+    (
+        "운행 종료",
+        1,
+        "운행 중인 버스가 마지막으로 지난 정류소(lastStnId)가 종점이면 적습니다.",
+    ),
+    (
+        "도착 누락",
+        1,
+        "종점 도착을 받지 못한 버스는 마지막으로 확인된 정류소와 시각을 씁니다.",
+    ),
+    (
+        "적는 시각",
+        1,
+        "서울시가 API 응답에 적어 보낸 시각(dataTm)입니다.",
+    ),
+];
 
 /// 출처를 켰을 때 수집 방법에 붙는 칸
 const PLACE: Block = (
@@ -1179,8 +1231,8 @@ const CRITERIA: [Block; 19] = [
     ("■ 운행 시작ㆍ운행 종료 판정 방법 및 한계", 1, ""),
     (
         "운행 시작 판정",
-        1,
-        "차량이 첫 정류소에 진입하거나, 차량이 처음 API값에 탐지된 시각(단말기를 켠 시간이 아님)",
+        5,
+        "차량이 첫 정류소에 진입하거나, 차량이 처음 API값에 탐지된 시각(단말기를 켠 시간이 아님)\n차고지에서 운전자가 단말기에 운행 시작을 입력하면, 첫 번째 정류소에 도착하지 않았는데도 첫 번째 정류소에 lastStTm 값이 0인 채로 나타나는 경우가 종종 있습니다. 그래서 lastStTm 값이 0보다 클 때만 운행 시작으로 판정합니다.\n보통 첫 정류소에서 차량이 탐지되면서 운행 시작 판정이 이루어지나, 다른 정류소에서 처음 잡히면 몇 번째 정류소인지 운행 시작 데이터에 함께 표기합니다.",
     ),
     (
         "운행 종료 판정",
@@ -1280,34 +1332,32 @@ const INFO_WIDTHS: [f64; 5] = [14.625, 95.625, 2.625, 14.625, 101.625];
 const INFO_LINE: f64 = 17.25;
 
 /// 출처(켰을 때)와 판정 기준을 한 시트에 좌우 표로 쓴다 (DBR D135).
-fn write_criteria_sheet(
-    wb: &mut Workbook,
-    source: Option<&Source>,
-) -> Result<(), rust_xlsxwriter::XlsxError> {
+fn write_criteria_sheet(wb: &mut Workbook, source: bool) -> Result<(), rust_xlsxwriter::XlsxError> {
+    let own = |&(a, n, b): &Block| (a.to_owned(), n, b.to_owned());
     let mut left: Vec<(String, u32, String)> = Vec::new();
-    if let Some(src) = source {
-        let rows = source_rows(src).into_iter();
-        for (label, text) in rows.take_while(|(a, _)| a != "■ 유의사항") {
+    if source {
+        let rows = source_rows().into_iter();
+        for (label, text) in rows.take_while(|(a, _)| *a != "■ 유의사항") {
             match left.last_mut() {
                 // 아래 줄에 따로 있는 주소는 글 옆으로
                 Some((.., above)) if label.is_empty() && text.starts_with("https://") => {
                     *above = format!("{above}  {text}");
                 }
                 _ if label.is_empty() && text.is_empty() => {}
-                _ => left.push((label, 1, text)),
+                _ => {
+                    left.push((label.to_owned(), 1, text.to_owned()));
+                    if label == "■ 수집 방법" {
+                        left.extend(METHOD.iter().map(own));
+                    }
+                }
             }
         }
+        left.push(own(&PLACE));
     }
-    let own = |&(a, n, b): &Block| (a.to_owned(), n, b.to_owned());
-    left.extend(source.map(|_| own(&PLACE)));
     left.extend(NOTES.iter().map(own));
     let right: Vec<_> = CRITERIA.iter().map(own).collect();
 
-    let name = if source.is_some() {
-        INFO_SHEET
-    } else {
-        CRITERIA_SHEET
-    };
+    let name = if source { INFO_SHEET } else { CRITERIA_SHEET };
     let ws = wb.add_worksheet();
     ws.set_name(name)?;
     let title = info_font()
@@ -1410,7 +1460,7 @@ fn write_merged(
 }
 
 /// 출처 시트의 두 열 (원본 【6-44】). 데이터셋은 실제로 부르는 두 서비스만 (DBR D142)
-fn source_rows(src: &Source) -> [(String, String); 17] {
+fn source_rows() -> [(&'static str, &'static str); 16] {
     [
         ("■ 출처 표시", ""),
         ("출처", "서울특별시(미래첨단교통과)"),
@@ -1429,7 +1479,6 @@ fn source_rows(src: &Source) -> [(String, String); 17] {
         ("", "https://www.data.go.kr/data/15000193/openapi.do"),
         ("", ""),
         ("■ 수집 방법", ""),
-        ("수집 프로그램", src.program.as_str()),
         ("소스 코드", "https://github.com/metapbl/BusR"),
         ("", ""),
         ("■ 유의사항", ""),
@@ -1442,18 +1491,17 @@ fn source_rows(src: &Source) -> [(String, String); 17] {
             "본 자료를 외부에 제공·공표할 때에는 위 출처를 함께 표기하시기 바랍니다.",
         ),
     ]
-    .map(|(a, b)| (a.to_owned(), b.to_owned()))
 }
 
 /// 출처 시트를 지금 위치에 쓴다. URL이 든 칸에는 링크를 건다.
-fn write_source_sheet(wb: &mut Workbook, src: &Source) -> Result<(), rust_xlsxwriter::XlsxError> {
+fn write_source_sheet(wb: &mut Workbook) -> Result<(), rust_xlsxwriter::XlsxError> {
     let bold = Format::new().set_bold();
     let link = Format::new()
         .set_font_color(0x0005_63C1)
         .set_underline(FormatUnderline::Single);
     let ws = wb.add_worksheet();
     ws.set_name(SOURCE_SHEET)?;
-    for (r, (a, b)) in (0u32..).zip(&source_rows(src)) {
+    for (r, (a, b)) in (0u32..).zip(source_rows()) {
         if a.starts_with('■') {
             ws.write_string_with_format(r, 0, a, &bold)?;
         } else if !a.is_empty() {

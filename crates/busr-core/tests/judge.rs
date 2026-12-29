@@ -216,6 +216,8 @@ fn replay_matches_python() {
         };
         server.check(line["now"].as_str().unwrap());
         got.extend(records(&events));
+        // 실제 응답의 출발은 모두 제때 1번째 정류소를 떠났다: 고침·지움 없음 (DBR D145)
+        assert!(rows(&events).iter().all(|r| !r.1.starts_with("출발 ")));
         for e in &events {
             if let Event::RouteLoaded(r) = e {
                 loaded.push((r.name.clone(), r.stations.len(), r.rtype.clone()));
@@ -796,7 +798,17 @@ fn rows(events: &[Event]) -> Vec<(String, String, String)> {
         .iter()
         .filter_map(|e| {
             if let Event::Record { record, .. } | Event::Observed(record) = e {
-                Some(record)
+                Some(record.clone())
+            } else if let Event::DepartureFixed { new, .. } = e {
+                Some(Record {
+                    kind: "출발 고침".into(),
+                    ..new.clone()
+                })
+            } else if let Event::DepartureCancelled(record) = e {
+                Some(Record {
+                    kind: "출발 지움".into(),
+                    ..record.clone()
+                })
             } else {
                 None
             }
@@ -805,7 +817,7 @@ fn rows(events: &[Event]) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// 서울1 한 대를 차례로 보며 기록·관찰된 (시각, 구분, 정류소)를 모은다. 정류소가 `ST6`이면 POS2 종점 도착.
+/// 서울1 한 대를 차례로 보며 기록·관찰된 (시각, 구분, 정류소)를 모은다. 정류소가 `ST6`이면 POS2 종점 도착, `-`이면 안 보임.
 fn trip_records(steps: &[((u32, u32), &str, i64)]) -> Vec<(String, String, String)> {
     let server = Server::start();
     let mut client = server.client();
@@ -814,10 +826,10 @@ fn trip_records(steps: &[((u32, u32), &str, i64)]) -> Vec<(String, String, Strin
     look_once(&server, &mut client, &mut judge);
     let mut got = Vec::new();
     for &((h, m), stn, eta) in steps {
-        let arrive = stn == "ST6";
+        let arrive = stn == "ST6" || stn == "-";
         // 종점이면 POS1에 버스가 없어 지도용 정류소 조회도 없다
         server.expect(if arrive {
-            vec![pos1_eta("R1", &[]), pos2("R1", &[("서울1", "ST6", "")])]
+            vec![pos1_eta("R1", &[]), pos2("R1", &[("서울1", stn, "")])]
         } else {
             vec![
                 pos1_eta("R1", &[("서울1", stn, eta)]),
@@ -1076,6 +1088,140 @@ fn bus_waiting_at_first_stop_departs_once() {
         ((14, 40), "ST1", 60),
     ]);
     assert_eq!(got, [row("14:00", "운행시작", "A (01001)")]);
+}
+
+#[test]
+fn early_departure_moves_to_last_look_at_first_stop() {
+    // 차고지에서 출발로 잡히고 26분 뒤 2번째: 1번째에 마지막으로 잡힌 때로 (DBR D145)
+    let got = trip_records(&[
+        ((14, 0), "ST1", 60),
+        ((14, 1), "ST1", 0),
+        ((14, 24), "ST1", 60),
+        ((14, 26), "ST2", 58),
+        ((14, 40), "ST3", 50),
+    ]);
+    assert_eq!(
+        got,
+        [
+            row("14:00", "운행시작", "A (01001)"),
+            row("14:24", "출발 고침", "A (01001)"),
+        ]
+    );
+    // 1번째에 다시 잡히지 않았으면 2번째에 잡힌 때로
+    let got = trip_records(&[((14, 0), "ST1", 60), ((14, 25), "ST2", 58)]);
+    assert_eq!(
+        got[1..],
+        [row("14:25", "출발 고침", "B (01002) · 2번째 정류소")]
+    );
+    // 3·4번째면 그곳까지 갈 시간(줄어든 남은 시간)보다 10분 넘게 걸렸을 때 (DBR D148)
+    for (stn, place) in [
+        ("ST3", "C (01003) · 3번째 정류소"),
+        ("ST4", "D (01004) · 4번째 정류소"),
+    ] {
+        let got = trip_records(&[((14, 0), "ST1", 60), ((14, 30), stn, 55)]);
+        assert_eq!(got[1..], [row("14:30", "출발 고침", place)]);
+    }
+    // 1번째에 다시 잡힌 뒤 바로 3번째면 1번째에 마지막으로 잡힌 때
+    let got = trip_records(&[
+        ((14, 0), "ST1", 60),
+        ((14, 24), "ST1", 60),
+        ((14, 29), "ST3", 55),
+    ]);
+    assert_eq!(got[1..], [row("14:24", "출발 고침", "A (01001)")]);
+}
+
+/// `from`부터 `to`까지 10분마다 버스가 안 보이는 갱신
+fn unseen(from: u32, to: u32) -> impl Iterator<Item = ((u32, u32), &'static str, i64)> {
+    (from..to).step_by(10).map(|m| ((m / 60, m % 60), "-", 0))
+}
+
+#[test]
+fn departure_that_never_left_first_stop_is_removed() {
+    // 14:00 차고지에서 잡힌 뒤 한 바퀴(120분)보다 오래 안 보이다 다시 출발 → 앞의 출발은 지우고 새 출발만 (DBR D147)
+    let mut steps = vec![((14, 0), "ST1", 60)];
+    steps.extend(unseen(850, 980));
+    steps.extend([((16, 20), "ST1", 60), ((16, 22), "ST2", 58)]);
+    let got = trip_records(&steps);
+    assert_eq!(
+        got,
+        [
+            row("14:00", "운행시작", "A (01001)"),
+            row("14:00", "출발 지움", "A (01001)"),
+            row("16:20", "운행시작", "A (01001)"),
+        ]
+    );
+    // 그동안 위치를 못 받았으면(절전·통신 끊김) 떠났을 수 있으므로 지우지 않고 도착 누락
+    let got = trip_records(&[((14, 0), "ST1", 60), ((16, 20), "ST1", 60)]);
+    assert_eq!(got[1], row("14:00", "종점도착 누락", "A (01001)"));
+    // 끊긴 뒤 다시 받아 왔어도 마찬가지
+    let mut steps = vec![((14, 0), "ST1", 60)];
+    steps.extend(unseen(880, 980));
+    steps.push(((16, 20), "ST1", 60));
+    assert_eq!(
+        trip_records(&steps)[1],
+        row("14:00", "종점도착 누락", "A (01001)")
+    );
+    // 1번째를 떠난 바퀴는 그대로 도착 누락
+    let mut steps = vec![((14, 0), "ST1", 60), ((14, 2), "ST2", 58)];
+    steps.extend(unseen(850, 980));
+    steps.push(((16, 20), "ST1", 60));
+    assert_eq!(
+        trip_records(&steps)[1],
+        row("14:02", "종점도착 누락", "B (01002) · 2번째 정류소")
+    );
+}
+
+#[test]
+fn departure_that_never_left_first_stop_is_removed_at_stop() {
+    // 하루가 끝날 때까지 떠나지 않은 출발: 끝낼 때 지운다. 끊겼다가 끄면 도착 누락 (DBR D147)
+    for (last, kind) in [(1000, "출발 지움"), (950, "종점도착 누락")] {
+        let server = Server::start();
+        let mut client = server.client();
+        let mut judge = Judge::new(at(14, 0));
+        init(&server, &mut client, &mut judge, &[("R1", "가")]);
+        look_once(&server, &mut client, &mut judge);
+        for ((h, m), stn, _) in unseen(840, last) {
+            server.expect(vec![pos1_eta("R1", &[]), pos2("R1", &[("서울0", stn, "")])]);
+            assert_eq!(rows(&judge.step(&mut client, at(h, m))), []);
+        }
+        assert_eq!(
+            rows(&judge.finish(at(16, 35))),
+            [row("13:50", kind, "A (01001)")]
+        );
+    }
+}
+
+#[test]
+fn normal_departure_is_not_moved() {
+    let start = [row("14:00", "운행시작", "A (01001)")];
+    // 10분까지는 그대로
+    let got = trip_records(&[
+        ((14, 0), "ST1", 60),
+        ((14, 9), "ST1", 60),
+        ((14, 10), "ST2", 58),
+    ]);
+    assert_eq!(got, start);
+    // 신호가 끊겼다가 3번째 이후에 나타나도 그곳까지 갈 시간만큼 지났으면 그대로 (DBR D148)
+    for (m, stn, eta) in [
+        (30, "ST4", 30),
+        (15, "ST3", 55),
+        // 남은 시간이 1번째에서보다 늘어난 이상한 값, 5번째 이후는 비교하지 않는다
+        (30, "ST3", 90),
+        (30, "ST5", 55),
+    ] {
+        let got = trip_records(&[((14, 0), "ST1", 60), ((14, m), stn, eta)]);
+        assert_eq!(got, start, "{stn} {eta}");
+    }
+    // 1번째 다음에 바로 종점 도착이 잡힌 바퀴는 끝났으므로 그대로
+    let got = trip_records(&[
+        ((14, 0), "ST1", 60),
+        ((14, 50), "ST6", 0),
+        ((14, 51), "ST5", 1),
+    ]);
+    assert_eq!(
+        got,
+        [start[0].clone(), row("14:50", "운행종료", "F (01006)")]
+    );
 }
 
 #[test]

@@ -15,7 +15,7 @@ use chrono::{NaiveDate, NaiveDateTime};
 
 use crate::analyze::{Analysis, AnalyzeError, Form, RouteRules, analyze};
 use crate::day::{business_day, business_day_of, claim, done_stem, live_stem, tag_of, v2_stem};
-use crate::xlsx::{ReadError, Record, RouteInfo, Source, read_done, read_observed, write_live};
+use crate::xlsx::{ReadError, Record, RouteInfo, read_done, read_observed, write_live};
 
 #[derive(Debug)]
 pub enum SaveError {
@@ -73,7 +73,7 @@ impl std::error::Error for ReanalyzeError {}
 
 /// 기록 파일(`_완료`·실시간)을 지금 모양(바퀴당 한 행, DBR D103·DBR D104)으로 다시 분석해 같은 폴더에 새 `_완료_v2`를 쓴다 (DBR D105).
 /// 이름의 노선 태그는 `src`의 것을 따른다.
-/// 원래 파일은 읽기만 한다. `info`: 노선 정보 줄 값, `source`: 출처 시트.
+/// 원래 파일은 읽기만 한다. `info`: 노선 정보 줄 값, `source`: 출처를 넣는지.
 ///
 /// # Errors
 /// 읽기·분석·쓰기 실패. 실패하면 새 파일을 남기지 않는다.
@@ -81,7 +81,7 @@ pub fn reanalyze<S: std::hash::BuildHasher>(
     src: &Path,
     rules: &RouteRules,
     info: &HashMap<String, RouteInfo, S>,
-    source: Option<Source>,
+    source: bool,
 ) -> Result<Done, ReanalyzeError> {
     let (records, _) = read_done(src).map_err(ReanalyzeError::Read)?;
     let observed = read_observed(src).map_err(ReanalyzeError::Read)?;
@@ -133,9 +133,10 @@ pub struct Recorder {
     records: Vec<Record>,
     /// 도착 누락 관찰 (DBR D093), 기록과 같은 영업일 규칙
     observed: Vec<Record>,
+    /// 파일에 쓴 기록 수. 다시 써야 하면 `usize::MAX`
     saved: usize,
     /// 출처 시트 (옵션을 끄면 `None`, 다음 저장부터 반영)
-    pub source: Option<Source>,
+    pub source: bool,
     /// 노선 탭 이름(노선 이름 앞 31자) → `_완료` 노선 탭 맨 위 노선 정보 (DBR D101)
     pub info: HashMap<String, RouteInfo>,
     /// 오늘 영업일의 운행이 모두 끝났다: 오늘 기록도 `_완료`로 넘긴다 (DBR D109)
@@ -145,7 +146,7 @@ pub struct Recorder {
 impl Recorder {
     /// `dir`에 노선 태그 `tag`·`now` 시각 이름의 실시간 파일로 기록을 시작한다. 파일은 첫 저장 때 생긴다.
     #[must_use]
-    pub fn new(dir: &Path, tag: &str, now: NaiveDateTime, source: Option<Source>) -> Self {
+    pub fn new(dir: &Path, tag: &str, now: NaiveDateTime, source: bool) -> Self {
         let live_stem = live_stem(tag, now);
         Self {
             dir: dir.to_owned(),
@@ -174,6 +175,26 @@ impl Recorder {
 
     pub fn push(&mut self, record: Record) {
         self.records.push(record);
+    }
+
+    /// 이미 넣은 기록 `old`를 더 늦은 `new`로 바꾸고 시각 순서에 맞는 자리로 옮긴다 (DBR D145). 다음 저장 때 파일에도 쓴다.
+    pub fn replace(&mut self, old: &Record, new: Record) {
+        let Some(from) = self.records.iter().rposition(|r| r == old) else {
+            return;
+        };
+        self.records.remove(from);
+        let later = self.records[from..].iter().position(|r| r.time > new.time);
+        let to = later.map_or(self.records.len(), |n| from + n);
+        self.records.insert(to, new);
+        self.saved = usize::MAX;
+    }
+
+    /// 이미 넣은 기록 `old`를 지운다 (DBR D147). 다음 저장 때 파일에도 쓴다.
+    pub fn remove(&mut self, old: &Record) {
+        if let Some(i) = self.records.iter().rposition(|r| r == old) {
+            self.records.remove(i);
+            self.saved = usize::MAX;
+        }
     }
 
     pub fn push_observed(&mut self, record: Record) {
@@ -325,7 +346,7 @@ impl Recorder {
         let sheets: Vec<_> = groups.into_iter().collect();
         let name = dest.file_name().unwrap_or_default().to_string_lossy();
         let tmp = self.dir.join(format!("~저장중_{name}"));
-        let result = write_live(&sheets, observed, analysis, self.source.as_ref(), &tmp)
+        let result = write_live(&sheets, observed, analysis, self.source, &tmp)
             .map_err(SaveError::Write)
             .and_then(|()| fs::rename(&tmp, dest).map_err(SaveError::Locked));
         if result.is_err() {

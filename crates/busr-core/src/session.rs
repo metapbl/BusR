@@ -20,7 +20,7 @@ use crate::day::{file_tag, record_files};
 use crate::judge::{Event, Judge, Stop, type_label};
 use crate::record::{Done, ReanalyzeError, Recorder, SaveError, reanalyze};
 use crate::search::{self, AllRoutes, RouteRow, SearchError};
-use crate::xlsx::{RouteInfo, Source};
+use crate::xlsx::RouteInfo;
 
 /// 화면 → 작업 스레드. 인증키를 실을 수 있어 `Debug`를 두지 않는다.
 pub enum Command {
@@ -149,13 +149,17 @@ pub enum Update {
     },
 }
 
-/// 판정이 알린 기록·도착 누락을 기록에 넣는다.
+/// 판정이 알린 기록·도착 누락을 기록에 넣고, 일찍 잡힌 출발은 고치고, 떠나지 않은 출발은 지운다.
 fn keep_records(recorder: &mut Recorder, events: &[Event]) {
     for e in events {
         if let Event::Record { record, .. } = e {
             recorder.push(record.clone());
         } else if let Event::Observed(record) = e {
             recorder.push_observed(record.clone());
+        } else if let Event::DepartureFixed { old, new } = e {
+            recorder.replace(old, new.clone());
+        } else if let Event::DepartureCancelled(record) = e {
+            recorder.remove(record);
         }
     }
 }
@@ -164,8 +168,6 @@ fn keep_records(recorder: &mut Recorder, events: &[Event]) {
 pub struct Settings {
     /// 실시간·완료 파일을 두는 폴더
     pub dir: PathBuf,
-    /// 출처 시트의 "수집 프로그램" 칸
-    pub program: String,
     pub interval: u64,
     pub source_sheet: bool,
     pub rules: RouteRules,
@@ -337,7 +339,7 @@ impl Session {
                     &src,
                     &self.settings.rules,
                     &self.route_info(),
-                    self.source(),
+                    self.settings.source_sheet,
                 );
                 self.send(Update::Reanalyzed { src, result });
             }
@@ -455,7 +457,7 @@ impl Session {
             .map(|r| (r.rtype.as_str(), r.name.as_str()))
             .collect();
         let tag = file_tag(&routes);
-        let mut recorder = Recorder::new(&self.settings.dir, &tag, now, self.source());
+        let mut recorder = Recorder::new(&self.settings.dir, &tag, now, self.settings.source_sheet);
         if let Err(e) = recorder.save(now) {
             self.send(Update::StartFailed(e));
             return;
@@ -489,7 +491,7 @@ impl Session {
     /// 원본 【6-41】: 완료 전환 없이 실시간 파일만.
     fn final_save(&mut self, recorder: &mut Recorder) {
         if recorder.unsaved() {
-            recorder.source = self.source();
+            recorder.source = self.settings.source_sheet;
             if let Err(e) = recorder.save((self.clock)()) {
                 self.send(Update::SaveFailed(e));
             }
@@ -528,7 +530,7 @@ impl Session {
 
     /// 원본 【6-40】【6-42】: 완료 전환 뒤 저장.
     fn auto_save(&mut self, recorder: &mut Recorder, now: NaiveDateTime) {
-        recorder.source = self.source();
+        recorder.source = self.settings.source_sheet;
         recorder.info = self.route_info();
         match recorder.rollover(now, &self.settings.rules) {
             Ok(Some(done)) => self.send(Update::Completed {
@@ -545,12 +547,6 @@ impl Session {
         if let Err(e) = recorder.save(now) {
             self.send(Update::SaveFailed(e));
         }
-    }
-
-    fn source(&self) -> Option<Source> {
-        self.settings.source_sheet.then(|| Source {
-            program: self.settings.program.clone(),
-        })
     }
 
     /// 노선 분석 탭 노선 정보: 탭 이름(노선 이름 앞 31자) → 지금 판정이 가진 노선 값 (DBR D103)

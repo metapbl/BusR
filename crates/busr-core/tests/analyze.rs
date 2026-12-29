@@ -348,7 +348,7 @@ fn analyze_format_matches_v24_golden() {
         assert_eq!(analysis.illegal, illegal, "{day} 불법 횟수");
         let out = dir.join(format!("{day}_완료.xlsx"));
         let data = vec![("전체데이터(시간순)".to_owned(), records.iter().collect())];
-        write_live(&data, &[], Some(&analysis), None, &out).unwrap();
+        write_live(&data, &[], Some(&analysis), false, &out).unwrap();
         let want = fixture(&format!("{day}_판정완료.xlsx"));
 
         let (got_cells, want_cells) = (golden(&out), golden(&want));
@@ -510,7 +510,7 @@ fn trip_tab_has_date_route_info_and_one_row_per_trip() {
         "2026-11-25 전체데이터(시간순)".to_owned(),
         records.iter().collect(),
     )];
-    write_live(&data, &[], Some(&analysis), None, &out).unwrap();
+    write_live(&data, &[], Some(&analysis), false, &out).unwrap();
     let sheets = golden(&out);
     let (_, grid) = sheets.iter().find(|(n, _)| n == "650").unwrap();
     let txt = |s: &str| Cell::Text(s.into());
@@ -598,7 +598,7 @@ fn trip_tab_without_rules_has_no_judgement_columns() {
     analysis.form = Form::Trips;
     let out = dir.join("done.xlsx");
     let data = vec![("원자료".to_owned(), records.iter().collect())];
-    write_live(&data, &[], Some(&analysis), None, &out).unwrap();
+    write_live(&data, &[], Some(&analysis), false, &out).unwrap();
     let sheets = golden(&out);
     let grid = &sheets[0].1;
     assert!(grid.iter().all(|r| r.len() == 8), "휴식(분) 칸까지만");
@@ -632,7 +632,7 @@ fn trip_times_count_hours_from_business_day_midnight() {
         "2026-12-17 전체데이터(시간순)".to_owned(),
         records.iter().collect(),
     )];
-    write_live(&data, &[], Some(&analysis), None, &out).unwrap();
+    write_live(&data, &[], Some(&analysis), false, &out).unwrap();
     let mut wb: Xlsx<_> = open_workbook(&out).unwrap();
     let range = wb.worksheet_range("R").unwrap();
     let secs = |c| match range.get_value((5, c)) {
