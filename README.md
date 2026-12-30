@@ -34,9 +34,22 @@
 
 ## 화면
 
-| 라이트모드 | 다크모드 |
-|---|---|
-| ![라이트모드 화면](docs/images/light.png) | ![다크모드 화면: 버스가 노선도를 움직이고 출발·종료 기록이 쌓이는 모습](docs/images/dark.gif) |
+<table>
+  <tr>
+    <th width="50%">라이트모드</th>
+    <th width="50%">다크모드</th>
+  </tr>
+  <tr>
+    <td><img src="docs/images/light.png" alt="라이트모드 화면"></td>
+    <td><img src="docs/images/dark.png" alt="다크모드 화면"></td>
+  </tr>
+  <tr>
+    <th colspan="2">실시간 버스 움직임과 수집하는 모습</th>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/images/recording.gif" alt="버스가 노선도를 움직이고 출발·종료 기록이 쌓이는 모습"></td>
+  </tr>
+</table>
 
 | 노선 | 노선도 | 엑셀 |
 |---|---|---|
