@@ -12,7 +12,7 @@
 
 set -u
 
-REF="${BUSR_REF:-v2.0-beta}"
+REF="${BUSR_REF:-v2.0-beta.2}"
 DEST="${HOME}/BusR"
 APP="${DEST}/BusR.app"
 EXE="BusR"

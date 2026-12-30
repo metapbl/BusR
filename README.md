@@ -1,21 +1,33 @@
 # BusR
 
 <p align="center">
-  <a href="https://github.com/metapbl/BusR/releases"><img alt="버전: v2.0-beta" src="https://img.shields.io/badge/version-v2.0--beta-orange?style=flat-square"></a>
+  <a href="https://github.com/metapbl/BusR/releases"><img alt="버전: v2.0-beta.2" src="https://img.shields.io/badge/version-v2.0--beta.2-orange?style=flat-square"></a>
   <a href="LICENSE"><img alt="라이선스: MIT" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square"></a>
   <a href="https://www.rust-lang.org"><img alt="언어: Rust" src="https://img.shields.io/badge/Rust-1.100-B7410E?style=flat-square&logo=rust"></a>
   <a href="#windows"><img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-0078D4?style=flat-square"></a>
   <a href="#macos"><img alt="macOS 14 이상" src="https://img.shields.io/badge/macOS-14%2B-555555?style=flat-square&logo=apple"></a>
 </p>
 
-서울 시내버스의 출발·도착 시각을 자동 기록해 운행시간과 휴식시간을 엑셀로 정리하는 프로그램
+### 서울 시내버스의 출발·도착 시각을 자동 기록해 운행시간과 휴식시간을 엑셀로 정리하는 프로그램
+
+<table>
+  <tr>
+    <th rowspan="2">내려받기</th>
+    <td>Windows 11</td>
+    <td><a href="https://github.com/metapbl/BusR/releases/download/v2.0-beta.2/BusR_2.0.zip">BusR_2.0.zip</a></td>
+  </tr>
+  <tr>
+    <td>macOS 14 이상</td>
+    <td><a href="#macos">설치 방법</a></td>
+  </tr>
+</table>
 
 서울시 공공데이터로 노선 버스를 하루 종일 지켜보고, 운행이 끝나면 차량별로 정리한 엑셀 파일을 만듭니다. 버스 기사와 노조가 법으로 정한 휴식시간이 지켜지는지 직접 확인할 수 있게 만들었습니다.
 
+- [공공데이터포털](https://www.data.go.kr) API 키를 발급받아야 프로그램을 사용할 수 있습니다. ([받는 방법](#인증키-받기))
 - 서울 시내버스 노선을 번호나 회사 이름으로 찾아, 여러 노선을 한꺼번에 기록합니다.
-- 노선을 고르고 [기록 시작]을 누르면 나머지는 자동입니다.
+- 노선을 고르고 [기록 시작]을 누르면 나머지는 자동입니다. (컴퓨터는 계속 켜 두어야 합니다.)
 - 휴식시간이 여객자동차운수사업법이나 근로기준법의 기준보다 짧으면 엑셀에 `불법`으로 표시합니다.
-- 종점 도착 시각을 받지 못한 버스는 마지막으로 확인된 정류소와 시각을 `누락 관찰` 탭에 따로 적습니다.
 - 무료입니다.
 
 휴식시간 같은 근로조건을 점검하는 프로그램입니다. 기사 개인을 감시하는 데 쓰지 마세요.
@@ -33,11 +45,11 @@
 | 3212 | ![3212번 노선도 화면](docs/images/route2.png) | ![3212번 엑셀](docs/images/excel_route2.png) |
 | 4319 | ![4319번 노선도 화면](docs/images/route3.png) | ![4319번 엑셀](docs/images/excel_route3.png) |
 
-*화면은 2026년 12월 27일, 엑셀은 12월 26일 기록입니다. 차량번호 뒤 두 자리는 가렸습니다.*
+*화면은 2026년 12월 27일, 엑셀은 12월 26일 기록입니다.*
 
-휴식이 모자라면 이렇게 표시합니다. 근무의 총 운행시간이 8시간 이상이면 60분을 쉬어야 합니다. 실제 기록에서 여러 날의 차량을 모아 만든 예시이며, 노선·정류소·차량번호·날짜는 가상이고 시각도 조금씩 옮겼습니다.
+휴식이 모자라면 이렇게 표시합니다. 실제 기록이며, 사용자가 직접 기록하는 데이터에서는 ○○, xx 가림 없이 저장됩니다.
 
-![예시 노선 엑셀: 60분을 채운 근무는 정상, 못 채운 근무는 불법으로 표시](docs/images/excel.png)
+![노선 탭: 여섯 대의 오전·오후 근무가 모두 근로기준법상 불법으로 표시됨](docs/images/excel.png)
 
 ## 필요한 것
 
@@ -50,19 +62,20 @@
 
 ### Windows
 
-1. [배포 페이지](https://github.com/metapbl/BusR/releases)에서 가장 최근 판의 `BusR_v…_windows.zip`을 받습니다.
+1. [BusR_2.0.zip](https://github.com/metapbl/BusR/releases/download/v2.0-beta.2/BusR_2.0.zip)을 받습니다. 이전 판은 [배포 페이지](https://github.com/metapbl/BusR/releases)에 있습니다.
 2. 받은 파일을 마우스 오른쪽 단추로 눌러 [압축 풀기]를 합니다.
 3. `BusR` 폴더를 문서 폴더처럼 원하는 곳으로 옮깁니다. 기록 엑셀이 이 폴더에 생깁니다.
 4. `BusR.exe`를 실행합니다. "Windows의 PC 보호" 창이 뜨면 [추가 정보] → [실행]을 누릅니다.
 
 ### macOS
 
-내 Mac에서 프로그램을 직접 만들어 설치합니다. 명령 한 줄이 모두 알아서 합니다.
+명령 한 줄이 모두 알아서 합니다.
 
 시작하기 전에 알아 두세요.
 
 - macOS 14 이상이 필요합니다.
-- Apple 칩은 4~5분, Intel은 10~13분쯤 걸립니다. 애플 개발 도구가 없으면 그것을 받는 시간이 더 걸립니다. 화면이 한동안 멈춘 것처럼 보여도 기다리세요.
+- 완성된 앱을 내려받는 것이 아니라, 소스 코드를 받아 내 Mac에서 빌드(앱 만들기)합니다. 빌드와 구동까지는 5분~15분쯤 걸립니다. 화면이 한동안 멈춘 것처럼 보여도 기다리세요.
+- 애플 개발 도구가 없으면 그것을 받는 시간이 더 걸립니다.
 - 설치하는 동안 저장 공간이 2GB쯤 필요하고, 끝나면 지워집니다. 애플 개발 도구의 공간은 따로입니다.
 - 관리자 암호는 묻지 않습니다. 애플 개발 도구 설치 창이 물을 때는 있습니다.
 
@@ -106,7 +119,9 @@
 위의 두 서비스에서 각각 합니다.
 
 1. 포털의 마이페이지에서 활용신청한 서비스의 상세 화면을 열고 운영계정을 신청합니다.
-2. 활용사례를 등록합니다. 이 프로그램을 쓴다고 적고, 주소를 물으면 `https://github.com/metapbl/BusR`을 넣으면 됩니다.
+2. 활용사례를 등록합니다. 기록할 노선과 쓰는 이유를 자기 말로 사실대로 적으세요. 주소를 물으면 `https://github.com/metapbl/BusR`을 넣으면 됩니다. 예를 들면 이렇게 적습니다.
+
+   > 오픈소스 프로그램 BusR을 사용해 ○○번 버스의 출발·도착 시각을 기록하고, 운행 사이 휴식시간이 법 기준에 맞는지 점검합니다.
 3. 필요한 하루 호출 횟수를 적습니다. 한도는 서비스 전체가 아니라 호출 명령(상세기능)마다 따로 셉니다. 아래 표에서 기록할 노선 수에 맞는 값보다 넉넉하게 적으세요.
 
 | 서비스 | 호출 명령 | 노선 1개 | 노선 3개 |
@@ -146,7 +161,7 @@
 |---|---|
 | `운행기록_간선_140_날짜_완료.xlsx` | 하루 기록과 노선별 분석 |
 | `운행기록_간선_140_날짜_시각.xlsx` | 기록 중인 파일. `_완료` 파일이 만들어지면 없어집니다 |
-| `운행기록_날짜_로그.txt` | 프로그램이 한 일과 경고 |
+| `운행기록_날짜_로그.txt` | 프로그램이 한 일과 경고. [설정] → [로그 파일 저장]을 켰을 때만 생깁니다 |
 
 여러 노선을 기록하면 `간선_140_외2`처럼 첫 노선 뒤에 나머지 노선 수가 붙습니다.
 
@@ -233,7 +248,7 @@
 
 ## 현재 상태
 
-시험판(v2.0-beta)입니다. 화면과 엑셀 모양은 바뀔 수 있습니다.
+시험판(v2.0-beta.2)입니다. 화면과 엑셀 모양은 바뀔 수 있습니다.
 
 | 환경 | 확인한 것 |
 |---|---|
@@ -243,8 +258,6 @@
 | macOS 14 이상 실제 Mac | 아직 확인하지 못했습니다. |
 
 실제 Mac에서 써 보셨다면 [Issues](https://github.com/metapbl/BusR/issues)에 결과를 알려 주세요.
-
-파이썬으로 만든 이전 판(v1.23)은 [여기](https://github.com/metapbl/BusR/releases/tag/Downloads)에 있습니다.
 
 ## 작동 원리
 
@@ -263,8 +276,7 @@
 
 판정 코드는 [judge.rs](crates/busr-core/src/judge.rs)에 있습니다. 아래는 2026년 3월 26일에 받은 실제 응답이며, 차량번호와 차량 ID의 뒤 두 자리는 가렸습니다.
 
-<details>
-<summary><b>출발 판정 응답 예시</b> (9401번)</summary>
+### 출발 판정 응답 예시 (9401번)
 
 `busRouteId=100100389`는 9401번의 노선 ID입니다. 이 버스는 첫 정류소를 지났으므로 운행시작입니다.
 
@@ -298,10 +310,7 @@ http://ws.bus.go.kr/api/rest/buspos/getBusPosByRtid?ServiceKey=[인증키]&busRo
 </itemList>
 ```
 
-</details>
-
-<details>
-<summary><b>도착 판정 응답 예시</b> (143번)</summary>
+### 도착 판정 응답 예시 (143번)
 
 `busRouteId=100100022`는 143번의 노선 ID이고, `startOrd`와 `endOrd`는 조회할 첫 정류소와 마지막 정류소의 순번입니다. 이 버스는 마지막인 113번째 정류소에 있으므로 운행종료입니다.
 
@@ -328,11 +337,9 @@ http://ws.bus.go.kr/api/rest/buspos/getBusPosByRouteSt?ServiceKey=[인증키]&bu
 </itemList>
 ```
 
-</details>
-
 ## 도움과 참여
 
-질문과 오류는 [Issues](https://github.com/metapbl/BusR/issues)에 적어 주세요. 그날의 `_로그.txt`를 함께 올리면 원인을 찾기 쉽습니다. 로그에는 프로그램 폴더의 경로가 들어 있으니, 경로에 이름이 있으면 지우고 올리세요.
+질문과 오류는 [Issues](https://github.com/metapbl/BusR/issues)에 적어 주세요. [설정] → [로그 파일 저장]을 켜고 같은 일이 다시 생겼을 때의 `_로그.txt`를 함께 올리면 원인을 찾기 쉽습니다. 로그에는 프로그램 폴더의 경로가 들어 있으니, 경로에 이름이 있으면 지우고 올리세요.
 
 코드를 고쳐 보내실 때는 먼저 Issues에서 의논해 주세요. 보내기 전에 아래 세 가지가 통과해야 합니다.
 
