@@ -186,7 +186,7 @@ fn config_load_routes_and_theme() {
     );
     assert_eq!(syntax.theme, Theme::Light);
     assert_eq!(load("dup_key"), Config::default(), "형식 오류면 기본값");
-    assert!(values.log_file, "없으면 켜짐");
+    assert!(!values.log_file, "없으면 꺼짐");
 }
 
 #[test]

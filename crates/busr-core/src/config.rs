@@ -66,7 +66,7 @@ impl Default for Config {
         Self {
             autostart: false,
             source_sheet: true,
-            log_file: true,
+            log_file: false,
             refresh_interval: DEFAULT_INTERVAL,
             list: Vec::new(),
             selected: Vec::new(),

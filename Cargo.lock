@@ -550,7 +550,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "busr"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "busr-core",
  "chrono",
@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "busr-core"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
  "calamine",
  "chrono",

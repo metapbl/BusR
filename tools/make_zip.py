@@ -1,7 +1,7 @@
 """Windows 배포 zip을 만든다 (DBR D029·D111·D112).
 
 먼저 `cargo build --release -p busr --locked`. 실행: python tools/make_zip.py
-licenses/를 새로 만들고 dist/BusR_v{판 번호}_windows.zip을 쓴다. cargo-about 필요.
+licenses/를 새로 만들고 dist/BusR_{판 번호}.zip(2.0.0은 2.0)을 쓴다. cargo-about 필요.
 """
 
 import json
@@ -68,7 +68,7 @@ def main() -> None:
     packages = json.loads(run("cargo", "metadata", "--format-version", "1", "--locked"))["packages"]
     version = next(p["version"] for p in packages if p["name"] == "busr")
     make_licenses(packages)
-    dest = ROOT / f"dist/BusR_v{version}_windows.zip"
+    dest = ROOT / f"dist/BusR_{version.removesuffix('.0')}.zip"
     dest.parent.mkdir(exist_ok=True)
     temp = dest.with_suffix(".tmp")
     with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as z:
