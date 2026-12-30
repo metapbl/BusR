@@ -32,7 +32,7 @@
 
 휴식시간 같은 근로조건을 점검하는 프로그램입니다. 기사 개인을 감시하는 데 쓰지 마세요.
 
-## 화면
+## 작동화면예시
 
 <table>
   <tr>
@@ -54,8 +54,10 @@
 | 노선 | 노선도 | 엑셀 |
 |---|---|---|
 | 140 | ![140번 노선도 화면](docs/images/route1.png) | ![140번 엑셀: 차량별 오전·오후 근무, 출발·도착시각, 운행·휴식 시간, 두 법의 정상 표시](docs/images/excel_route1.png) |
+| 361 | ![361번 노선도 화면](docs/images/route4.png) | ![361번 엑셀](docs/images/excel_route4.png) |
 | 3212 | ![3212번 노선도 화면](docs/images/route2.png) | ![3212번 엑셀](docs/images/excel_route2.png) |
 | 4319 | ![4319번 노선도 화면](docs/images/route3.png) | ![4319번 엑셀](docs/images/excel_route3.png) |
+| 5413 | ![5413번 노선도 화면](docs/images/route5.png) | ![5413번 엑셀](docs/images/excel_route5.png) |
 
 불법이 존재하는 경우의 엑셀 데이터 결과는 아래와 같습니다. 사용자가 직접 기록하는 데이터에서는 ○○, xx 가림 없이 저장됩니다.
 
