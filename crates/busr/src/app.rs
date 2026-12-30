@@ -1905,13 +1905,15 @@ fn log_lines(ui: &mut Ui, lines: &[&str]) {
 /// 고른 폭(`wanted`)을 따로 두고 매번 그 폭으로 되돌린다. 사용자가 끌어 바꾸면 그 폭이 고른 폭. 보인 폭을 돌려준다
 fn records_panel(ui: &mut Ui, wanted: &mut f32, add: impl FnOnce(&mut Ui)) -> f32 {
     let width = records_width(*wanted, ui.available_width());
+    // 구분선은 지도 몫과 기록 표의 최소 폭 사이에서만 끌린다
+    let max = records_width(f32::INFINITY, ui.available_width());
     // egui `Panel`이 폭을 기억하는 자리 (부모 범위 ID + 패널 이름)
     let id = ui.scope_id().with_salt(egui::IdSalt::new("records"));
     let outer_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 0.0));
     ui.data_mut(|d| d.insert_persisted(id, egui::PanelState { outer_rect }));
     let shown = Panel::right("records")
         .resizable(true)
-        .min_size(RECORDS_MIN)
+        .size_range(RECORDS_MIN..=max)
         .show(ui, add)
         .response
         .rect
@@ -2579,6 +2581,54 @@ mod tests {
             (wanted - RECORDS_W).abs() <= 1.0,
             "고른 폭은 그대로 {wanted}"
         );
+    }
+
+    #[test]
+    fn app_records_panel_drag_stops_at_both_minimums() {
+        // 구분선을 어느 쪽 끝까지 끌어도 지도 몫과 기록 표의 최소 폭에서 멈추고, 놓아도 그 자리다
+        let ctx = egui::Context::default();
+        let mut wanted = RECORDS_W;
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut shown = 0.0;
+            let mut out = ctx.run_ui(input, |ui| {
+                shown = records_panel(ui, &mut wanted, |ui| {
+                    ui.allocate_space(ui.available_size());
+                });
+            });
+            out.textures_delta.clear();
+            shown
+        };
+        let at = |x: f32| egui::pos2(x, 400.0);
+        let button = |x: f32, pressed: bool| egui::Event::PointerButton {
+            pos: at(x),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut width = frame(vec![]);
+        for (to, limit) in [(100.0, 1400.0 - CENTER_MIN), (1390.0, RECORDS_MIN)] {
+            let edge = 1400.0 - width;
+            frame(vec![egui::Event::PointerMoved(at(edge))]);
+            frame(vec![button(edge, true)]);
+            for _ in 0..3 {
+                let dragged = frame(vec![egui::Event::PointerMoved(at(to))]);
+                assert!(
+                    (RECORDS_MIN - 1.0..=1400.0 - CENTER_MIN + 1.0).contains(&dragged),
+                    "{dragged}"
+                );
+            }
+            frame(vec![button(to, false)]);
+            width = frame(vec![]);
+            assert!((width - limit).abs() <= 1.0, "{to}: {width}");
+        }
     }
 
     #[test]
