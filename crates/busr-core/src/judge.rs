@@ -494,11 +494,21 @@ impl Judge {
             };
             let mut start = None;
             if at == 0 {
+                let dist = text(bus, "sectDist").parse().unwrap_or(0.0);
                 start = if new_trip {
-                    Some(last.time.clone())
+                    Some(Start {
+                        time: last.time.clone(),
+                        dist,
+                        waiting: last.clone(),
+                    })
                 } else {
                     prev.and_then(|t| t.start.clone())
                 };
+                if let Some(s) = &mut start
+                    && dist <= s.dist + MOVED
+                {
+                    s.waiting = last.clone();
+                }
             } else if !new_trip && let Some(fixed) = prev.and_then(|t| t.early(at, eta, &last)) {
                 self.events.push(fixed);
             }
@@ -658,10 +668,21 @@ struct Trip {
     eta: i64,
     /// 이 바퀴의 도착을 기록함(또는 도착 누락으로 닫음)
     arrived: bool,
-    /// 1번째 정류소에서 운행시작으로 적은 시각. 2번째 이후에서 보이거나 도착하면 비운다 (DBR D145)
-    start: Option<String>,
+    /// 1번째 정류소에서 운행시작으로 적은 바퀴. 2번째 이후에서 보이거나 도착하면 비운다 (DBR D145)
+    start: Option<Start>,
     /// 마지막으로 본 곳. 도착을 놓치면 이것을 도착 누락으로 남긴다 (DBR D093)
     last: Record,
+}
+
+/// 1번째 정류소에서 운행시작으로 적은 때.
+#[derive(Debug, Clone)]
+struct Start {
+    /// 적은 시각
+    time: String,
+    /// 그때 정류소에서 이동한 거리 km (`sectDist`)
+    dist: f64,
+    /// 그 자리에서 [`MOVED`]보다 멀리 가기 전에 마지막으로 본 때
+    waiting: Record,
 }
 
 /// 영업일이 바뀌는 시각 (`day::business_day_of`)
@@ -682,6 +703,9 @@ const EMPTY: TimeDelta = TimeDelta::minutes(10);
 /// 1번째 다음에 3·4번째에서 잡히면, 지난 시간이 줄어든 남은 예상 시간보다 이만큼 넘게 길 때 일찍 잡힌 것 (DBR D148).
 /// 정상 버스는 그 차이가 5.0분 이하(5번째부터는 이 값에 가까워 보지 않는다)
 const EARLY: TimeDelta = TimeDelta::minutes(10);
+/// 1번째 정류소에서 이보다 멀리(km) 갔으면 떠난 것. 2번째에 닿을 때까지 API는 1번째로 알려 주므로
+/// 거리를 보지 않으면 길이 막힌 버스를 서 있는 것으로 잘못 본다 (DBR D158)
+const MOVED: f64 = 0.1;
 
 impl Trip {
     /// 종점에 도착할 시간(마지막으로 본 뒤 남은 예상 시간+[`LATE`])이 지났는가 (DBR D099, DBR D119)
@@ -696,7 +720,7 @@ impl Trip {
         let sure = watched.is_some_and(|w| w.0 <= self.seen && now - w.1 <= EARLY);
         match &self.start {
             Some(start) if sure => Event::DepartureCancelled(Record {
-                time: start.clone(),
+                time: start.time.clone(),
                 kind: "운행시작".to_owned(),
                 ..self.last.clone()
             }),
@@ -717,27 +741,30 @@ impl Trip {
     }
 
     /// 1번째 정류소에 있던 버스를 `at`(2번째 이후)에서 `seen`으로 보았을 때, 적은 출발이 [`EARLY`]보다 일렀으면 고친다.
-    /// 떠난 때는 1번째에 마지막으로 잡힌 때 (DBR D145). 그 뒤 2번째까지, 또는 3·4번째까지 가는 데 걸릴 시간보다
+    /// 떠난 때는 1번째에서 움직이기 전 마지막으로 잡힌 때 (DBR D145, DBR D158).
+    /// 움직이는 것을 못 봤고 그 뒤 2번째까지, 또는 3·4번째까지 가는 데 걸릴 시간보다
     /// 오래 안 보였으면 그사이 차고지에 있던 것이므로 지금 잡힌 정류소와 시각 (DBR D148).
     /// `eta`: 지금 남은 예상 초. 1번째에서보다 늘었으면 믿을 수 없는 값이라 비교하지 않는다.
     fn early(&self, at: usize, eta: i64, seen: &Record) -> Option<Event> {
         let start = self.start.as_ref()?;
         let parse = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").ok();
-        let (first, last) = (parse(start)?, parse(&self.last.time)?);
+        let (first, last) = (parse(&start.time)?, parse(&self.last.time)?);
         let away = parse(&seen.time)? - last;
-        let hidden = match at {
-            1 => away > EARLY,
-            2 | 3 => eta <= self.eta && away - TimeDelta::seconds(self.eta - eta) > EARLY,
-            _ => false,
-        };
+        let still = start.waiting == self.last;
+        let hidden = still
+            && match at {
+                1 => away > EARLY,
+                2 | 3 => eta <= self.eta && away - TimeDelta::seconds(self.eta - eta) > EARLY,
+                _ => false,
+            };
         let departure = |r: &Record| Record {
             kind: "운행시작".to_owned(),
             ..r.clone()
         };
-        let new = departure(if hidden { seen } else { &self.last });
+        let new = departure(if hidden { seen } else { &start.waiting });
         (parse(&new.time)? - first > EARLY).then(|| Event::DepartureFixed {
             old: Record {
-                time: start.clone(),
+                time: start.time.clone(),
                 ..departure(&self.last)
             },
             new,

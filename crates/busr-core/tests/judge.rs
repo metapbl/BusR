@@ -1134,6 +1134,68 @@ fn early_departure_moves_to_last_look_at_first_stop() {
     assert_eq!(got[1..], [row("14:24", "출발 고침", "A (01001)")]);
 }
 
+#[test]
+fn bus_moving_before_second_stop_is_not_early() {
+    // 서울1 한 대를 (분, 정류소, 정류소에서 이동한 km)로 차례로 본다
+    let look = |steps: &[(u32, &str, &str)]| {
+        let server = Server::start();
+        let mut client = server.client();
+        let mut judge = Judge::new(at(14, 0));
+        init(&server, &mut client, &mut judge, &[("R1", "가")]);
+        look_once(&server, &mut client, &mut judge);
+        let mut got = Vec::new();
+        for &(m, stn, dist) in steps {
+            let bus = vec![
+                ("plainNo", "서울1"),
+                ("lastStnId", stn),
+                ("lastStTm", "3600"),
+                ("sectDist", dist),
+                ("dataTm", ""),
+            ];
+            server.expect(vec![
+                call(
+                    "/buspos/getBusPosByRtid",
+                    &[("busRouteId", "R1")],
+                    ok(&[bus]),
+                ),
+                slst("R1"),
+                pos2("R1", &[]),
+            ]);
+            got.extend(rows(&judge.step(&mut client, at(14, m))));
+            server.check("갱신");
+        }
+        got
+    };
+    let start = [row("14:00", "운행시작", "A (01001)")];
+    // 길이 막혀 2번째까지 10분 넘게 걸려도 바로 달리기 시작했으면 그대로 (12-30 BusR 361)
+    let got = look(&[
+        (0, "ST1", "0"),
+        (2, "ST1", "0.225"),
+        (8, "ST1", "0.785"),
+        (12, "ST1", "0.855"),
+        (13, "ST2", "0.029"),
+    ]);
+    assert_eq!(got, start);
+    // 달리는 것을 본 뒤 10분 넘게 안 보여도 그대로
+    for stn in ["ST2", "ST3"] {
+        let got = look(&[(0, "ST1", "0"), (2, "ST1", "0.225"), (14, stn, "0")]);
+        assert_eq!(got, start, "{stn}");
+    }
+    // 차고지에 서 있다가 떠났으면 움직이기 전 마지막으로 잡힌 때로
+    let got = look(&[
+        (0, "ST1", "0.18"),
+        (5, "ST1", "0"),
+        (20, "ST1", "0.014"),
+        (22, "ST1", "0.451"),
+        (33, "ST1", "0.855"),
+        (34, "ST2", "0.029"),
+    ]);
+    assert_eq!(
+        got,
+        [start[0].clone(), row("14:20", "출발 고침", "A (01001)")]
+    );
+}
+
 /// `from`부터 `to`까지 10분마다 버스가 안 보이는 갱신
 fn unseen(from: u32, to: u32) -> impl Iterator<Item = ((u32, u32), &'static str, i64)> {
     (from..to).step_by(10).map(|m| ((m / 60, m % 60), "-", 0))
