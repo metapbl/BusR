@@ -945,7 +945,7 @@ pub fn show(ui: &mut Ui, map: &RouteMap, icons: &Icons, pinned: &mut Option<Stri
     arrival_table(ui, map, &placed);
 }
 
-/// 지도 머리 줄 (DBR D076·D085): 노선 색 막대, 큰 노선 이름과 종류 배지, 같은 줄에 굵은 숫자 정보
+/// 지도 머리 줄 (DBR D076·D085): 노선 색 막대, 큰 노선 이름과 종류 배지, 같은 줄에 기점·종점과 굵은 숫자 정보
 pub fn header(ui: &mut Ui, map: &RouteMap) {
     let route = &map.route;
     let color = route_color(&route.rtype);
@@ -953,32 +953,65 @@ pub fn header(ui: &mut Ui, map: &RouteMap) {
     let weak = ui.visuals().weak_text_color();
     let (bar, _) = ui.allocate_exact_size(vec2(5.0, HEADER_H), Sense::hover());
     ui.painter().rect_filled(bar, 2.5, color);
-    // 한 줄: 이름 · 종류 배지 · 정류소·길이·운행 대수 (DBR D085)
+    // 한 줄: 이름 · 종류 배지 · 기점·종점 · 정류소·길이·운행 대수 (DBR D085)
     ui.label(RichText::new(&route.name).font(bold(pt(16.5))).color(text));
     badge(ui, type_label(&route.rtype), color);
     ui.add_space(8.0);
-    let mut job = egui::text::LayoutJob::default();
-    let mut add = |s: &str, strong: bool| {
-        let (font, color) = if strong {
-            (bold(pt(13.0)), text)
-        } else {
-            (FontId::proportional(pt(10.0)), weak)
-        };
-        job.append(s, 0.0, egui::TextFormat::simple(font, color));
+    let info = |parts: &[(&str, bool)]| {
+        let mut job = egui::text::LayoutJob::default();
+        for (s, strong) in parts {
+            let (font, color) = if *strong {
+                (bold(pt(13.0)), text)
+            } else {
+                (FontId::proportional(pt(10.0)), weak)
+            };
+            job.append(s, 0.0, egui::TextFormat::simple(font, color));
+        }
+        job
     };
     let length = if route.length.is_empty() {
         "?"
     } else {
         &route.length
     };
-    add("정류소 ", false);
-    add(&route.stations.len().to_string(), true);
-    add("개   ·   노선 길이 ", false);
-    add(length, true);
-    add(" km   ·   ", false);
-    add(&map.buses.len().to_string(), true);
-    add("대 운행 중", false);
-    ui.label(job);
+    let (stops, buses) = (
+        route.stations.len().to_string(),
+        map.buses.len().to_string(),
+    );
+    // 좁으면 짧은 글
+    let numbers = |dot: &str, length_tag: &str, bus_tag: &str| {
+        info(&[
+            ("정류소 ", false),
+            (&stops, true),
+            ("개", false),
+            (dot, false),
+            (length_tag, false),
+            (length, true),
+            (" km", false),
+            (dot, false),
+            (&buses, true),
+            (bus_tag, false),
+        ])
+    };
+    let lay = |ui: &Ui, job| ui.fonts_mut(|f| f.layout_job(job));
+    let mut tail = lay(ui, numbers("   ·   ", "노선 길이 ", "대 운행 중"));
+    if !route.start.is_empty() && !route.end.is_empty() {
+        let ends = info(&[(&route.start, true), ("  ↔  ", true), (&route.end, true)]);
+        let mut dot = lay(ui, info(&[("   ·   ", false)]));
+        let room = ui.available_width();
+        if lay(ui, ends.clone()).size().x + dot.size().x + tail.size().x > room {
+            dot = lay(ui, info(&[("  ·  ", false)]));
+            tail = lay(ui, numbers("  ·  ", "", "대"));
+        }
+        // 그래도 좁으면 이름 쪽을 줄여 숫자는 늘 다 보인다. 줄인 이름은 마우스를 올리면 다 나온다
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.scope(|ui| {
+            ui.set_max_width((room - dot.size().x - tail.size().x).max(0.0));
+            ui.add(egui::Label::new(ends).truncate());
+        });
+        ui.label(dot);
+    }
+    ui.label(tail);
 }
 
 fn rgb(c: Color32) -> theme::Rgb {
@@ -1407,6 +1440,30 @@ mod tests {
         assert!(size < g.name + 1.0);
         // 자리가 넉넉하면(첫 줄) 원래대로 이름 +1pt
         assert!(near(special_name_pt(&g, f32::INFINITY, rise), g.name + 1.0));
+    }
+
+    #[test]
+    fn map_header_keeps_one_line_and_fits() {
+        // 기점·종점 이름이 길고 자리가 좁아도 한 줄이고 밖으로 넘치지 않는다. 넓으면 이름이 다 보인다
+        let width = |start: &str, room: f32| {
+            let mut map = RouteMap::new(Route::default());
+            map.route.start = start.into();
+            map.route.end = "중앙보훈병원역.보훈교육연구원.종합운동장".into();
+            let ctx = egui::Context::default();
+            let mut used = Vec2::ZERO;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_max_width(room);
+                used = ui.horizontal(|ui| header(ui, &map)).response.rect.size();
+            });
+            out.textures_delta.clear();
+            assert!(used.y <= HEADER_H + 1.0, "{room}: {used:?}");
+            used.x
+        };
+        let long = "외발산동기점.강서공영차고지.방화동";
+        for room in [500.0, 600.0, 800.0] {
+            assert!(width(long, room) <= room + 0.5, "{room}");
+        }
+        assert!(width(long, 3000.0) > width("정릉", 3000.0));
     }
 
     #[test]

@@ -467,6 +467,8 @@ fn init_detail(server: &Server, client: &mut Client, judge: &mut Judge) -> Vec<E
             ("lastBusTm", "20261209230000"),
             ("routeType", " 4 "),
             ("length", "12.5"),
+            ("stStationNm", " 정릉 "),
+            ("edStationNm", "개포동"),
         ]]),
     ));
     server.expect(calls);
@@ -494,6 +496,8 @@ fn route_details_for_log_and_map() {
         ),
         ("영인운수(주)", "4", "12.5")
     );
+    // 지도 머리 줄의 기점·종점
+    assert_eq!((&*route.start, &*route.end), ("정릉", "개포동"));
     assert_eq!(
         (route.first_bus.as_deref(), route.last_bus.as_deref()),
         (Some("04:30"), Some("23:00"))
