@@ -37,10 +37,12 @@ pub enum Event {
     Record { record: Record, status: String },
     /// 도착을 놓친 바퀴 (DBR D093): 마지막으로 본 시각·정류소(순번). `kind`는 "종점도착 누락"
     Observed(Record),
-    /// 이미 알린 운행시작 `old`가 차고지에서 일찍 잡힌 것이어서 `new`로 고친다 (DBR D145, DBR D148)
+    /// 이미 알린 운행시작 `old`가 차고지에서 일찍 잡힌 것이어서 `new`로 고친다 (DBR D145, DBR D148, DBR D160)
     DepartureFixed { old: Record, new: Record },
     /// 이미 알린 운행시작이 1번째 정류소를 떠나지 않아 지운다 (DBR D147)
     DepartureCancelled(Record),
+    /// 출발이 이상한 버스의 이동 과정 (DBR D160). 로그 파일에만 남긴다
+    Watched(Watched),
     /// 운행이 끝나 첫차 `first` 5분 전까지 위치 조회를 멈춘다
     Suspended { route: String, first: String },
     /// 모든 인증키가 호출 한도를 넘었다 (하루 1회)
@@ -62,6 +64,31 @@ pub enum Event {
     NoStations { route: String },
     /// 위치 조회가 실패해(깨진 응답·타임아웃 등) 이번 갱신에서 이 노선을 건너뛴다 (PRD F2, 원본은 로그 없이 건너뜀)
     Skipped { route: String },
+}
+
+/// 출발이 이상한 버스를 한 번 본 것 (DBR D160).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Watched {
+    pub route: String,
+    pub car: String,
+    /// 처음에 운행시작으로 적은 시각
+    pub start: String,
+    /// 그때 앞차 출발과의 간격
+    pub gap: Option<TimeDelta>,
+    /// 지금 위치. 안 보이면 없음
+    pub look: Option<Look>,
+}
+
+/// 위치 한 번 (POS1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    pub time: String,
+    /// 마지막으로 지난 정류소가 몇 번째인지. 모르는 정류소면 0
+    pub nth: usize,
+    /// 그 정류소에서 이동한 거리 km (`sectDist` 글자 그대로)
+    pub dist: String,
+    /// 종점 도착까지 남은 예상 초 (`lastStTm` 글자 그대로)
+    pub eta: String,
 }
 
 /// 정류소 하나 (원본 【6-21】 `stops` 항목).
@@ -91,6 +118,8 @@ pub struct Route {
     pub rtype: String,
     /// 노선 길이 (`length` 글자 그대로)
     pub length: String,
+    /// 배차간격 분 (`term` 글자 그대로)
+    pub term: String,
     /// 기점·종점 이름 (`stStationNm`·`edStationNm`, 지도 머리 줄). 종점은 돌아 나오는 곳이라 마지막 정류소와 다를 수 있다
     pub start: String,
     pub end: String,
@@ -119,6 +148,12 @@ impl Route {
     pub fn last_stop(&self) -> &Stop {
         &self.last
     }
+
+    /// 앞차와의 간격이 배차간격의 절반보다 짧은가. 배차간격을 모르면 아니다 (DBR D160)
+    fn is_short(&self, gap: TimeDelta) -> bool {
+        let term: i64 = self.term.trim().parse().unwrap_or(0);
+        gap * 2 < TimeDelta::minutes(term)
+    }
 }
 
 /// 하루 종일 도는 판정 상태.
@@ -138,6 +173,8 @@ pub struct Judge {
     empty_since: HashMap<String, NaiveDateTime>,
     /// 노선 ID → 한 바퀴 예상 초: 가장 최근 1번째 정류소 버스의 `lastStTm` (DBR D094 ③)
     full: HashMap<String, i64>,
+    /// 노선 ID → 최근 2시간의 (출발 시각, 차량번호). 앞차와의 간격을 본다 (DBR D160)
+    starts: HashMap<String, Vec<(NaiveDateTime, String)>>,
     /// 노선 ID → 위치 조회를 다시 할 시각
     suspend_until: HashMap<String, NaiveDateTime>,
     last_date: NaiveDate,
@@ -156,6 +193,7 @@ impl Judge {
             watched: HashMap::new(),
             empty_since: HashMap::new(),
             full: HashMap::new(),
+            starts: HashMap::new(),
             suspend_until: HashMap::new(),
             last_date: now.date(),
             events: Vec::new(),
@@ -245,6 +283,7 @@ impl Judge {
         stations.sort_by_key(|s| s.seq);
         let (mut first_bus, mut last_bus) = (None, None);
         let (mut start, mut end) = (String::new(), String::new());
+        let mut term = String::new();
         let (mut corp, mut rtype, mut length) =
             ("서울시내버스".to_owned(), "3".to_owned(), String::new());
         if let Reply::Items(info) = self.fetch(api, Endpoint::Rinf, &[("busRouteId", id)]) {
@@ -262,6 +301,7 @@ impl Judge {
                 .filter(|t| !t.is_empty())
                 .unwrap_or(rtype);
             length = first_text(&info, "length").unwrap_or_default();
+            term = first_text(&info, "term").unwrap_or_default();
             let name = |tag| first_text(&info, tag).map(|s| s.trim().to_owned());
             start = name("stStationNm").unwrap_or_default();
             end = name("edStationNm").unwrap_or_default();
@@ -288,6 +328,7 @@ impl Judge {
             id: id.to_owned(),
             rtype,
             length,
+            term,
             start,
             end,
             corp,
@@ -386,6 +427,7 @@ impl Judge {
         self.watched.insert(rid.to_owned(), (since, now));
         let empty = buses.is_empty();
         if empty {
+            self.watch(route, &buses, now);
             self.empty_since.entry(rid.to_owned()).or_insert(now);
             self.events.push(Event::MapCleared {
                 route: route.name.clone(),
@@ -393,6 +435,7 @@ impl Judge {
         } else {
             self.empty_since.remove(rid);
             self.departures(route, &buses, now, first_look);
+            self.watch(route, &buses, now);
             // 구간 속도: 지도용 (원본도 판정에는 쓰지 않는다)
             let speeds = match self.fetch(api, Endpoint::Slst, &[("busRouteId", rid)]) {
                 Reply::Items(items) => sect_speeds(&items),
@@ -493,24 +536,29 @@ impl Judge {
                 car: car.to_owned(),
             };
             let mut start = None;
+            let mut watch = prev.filter(|_| !new_trip).and_then(|t| t.watch.clone());
+            let starts = self.starts.entry(route.id.clone()).or_default();
             if at == 0 {
                 let dist = text(bus, "sectDist").parse().unwrap_or(0.0);
-                start = if new_trip {
-                    Some(Start {
-                        time: last.time.clone(),
-                        dist,
-                        waiting: last.clone(),
-                    })
-                } else {
-                    prev.and_then(|t| t.start.clone())
-                };
-                if let Some(s) = &mut start
-                    && dist <= s.dist + MOVED
+                let prev = prev.filter(|_| !new_trip);
+                start = at_first_stop(route, prev, &last, dist, starts, &mut watch);
+            } else if !new_trip
+                && let Some((old, new)) = prev.and_then(|t| t.early(at, eta, &last, starts))
+            {
+                if let Some(s) = starts.iter_mut().rfind(|s| s.1 == car)
+                    && let Some(time) = parse_time(&new.time)
                 {
-                    s.waiting = last.clone();
+                    s.0 = time;
                 }
-            } else if !new_trip && let Some(fixed) = prev.and_then(|t| t.early(at, eta, &last)) {
-                self.events.push(fixed);
+                self.events.push(Event::DepartureFixed { old, new });
+            }
+            if new_trip
+                && at < WATCH_STOPS
+                && !(first_look && at >= FIRST_LOOK_STOPS)
+                && let Some(time) = parse_time(&last.time)
+            {
+                starts.retain(|s| time - s.0 <= STARTS_KEPT);
+                starts.push((time, car.to_owned()));
             }
             let trip = Trip {
                 at,
@@ -518,6 +566,7 @@ impl Judge {
                 eta,
                 arrived,
                 start,
+                watch,
                 last,
             };
             // 도착 없이 새 바퀴가 되면 지난 바퀴는 도착 누락 (DBR D093, DBR D094 ②·③)
@@ -538,6 +587,45 @@ impl Judge {
             };
             self.record(false, bus, route, place, status, now);
         }
+    }
+
+    /// 출발이 이상한 버스의 위치를 알린다. 4번째 정류소를 지나면 그만 본다. 안 보이면 처음 한 번만 (DBR D160).
+    fn watch(&mut self, route: &Route, buses: &[Item], now: NaiveDateTime) {
+        let mut seen = Vec::new();
+        for ((rid, car), trip) in &mut self.trips {
+            if *rid != route.id || trip.arrived {
+                continue;
+            }
+            let Some(w) = &mut trip.watch else {
+                continue;
+            };
+            let bus = buses.iter().find(|b| text(b, "plainNo") == car);
+            if bus.is_none() && w.lost {
+                continue;
+            }
+            w.lost = bus.is_none();
+            seen.push(Watched {
+                route: route.name.clone(),
+                car: car.clone(),
+                start: w.start.clone(),
+                gap: w.gap,
+                look: bus.map(|b| Look {
+                    time: format_datetm(b.get("dataTm").map(String::as_str), now),
+                    nth: route
+                        .stations
+                        .iter()
+                        .position(|s| !s.id.is_empty() && s.id == text(b, "lastStnId"))
+                        .map_or(0, |i| i + 1),
+                    dist: text(b, "sectDist").to_owned(),
+                    eta: text(b, "lastStTm").to_owned(),
+                }),
+            });
+            if trip.at >= WATCH_STOPS {
+                trip.watch = None;
+            }
+        }
+        seen.sort_by(|a, b| a.car.cmp(&b.car));
+        self.events.extend(seen.into_iter().map(Event::Watched));
     }
 
     /// `pick`이 고른 열린 바퀴를 닫는다 (DBR D093, DBR D147). 시각·차량 순으로 알린다.
@@ -670,6 +758,8 @@ struct Trip {
     arrived: bool,
     /// 1번째 정류소에서 운행시작으로 적은 바퀴. 2번째 이후에서 보이거나 도착하면 비운다 (DBR D145)
     start: Option<Start>,
+    /// 출발이 이상해 이동을 남기는 중 (DBR D160)
+    watch: Option<Watch>,
     /// 마지막으로 본 곳. 도착을 놓치면 이것을 도착 누락으로 남긴다 (DBR D093)
     last: Record,
 }
@@ -683,6 +773,36 @@ struct Start {
     dist: f64,
     /// 그 자리에서 [`MOVED`]보다 멀리 가기 전에 마지막으로 본 때
     waiting: Record,
+    /// 앞차 출발과의 간격
+    gap: Option<TimeDelta>,
+    /// 그 간격이 배차간격의 절반보다 짧음
+    short: bool,
+}
+
+impl Start {
+    /// 출발로 적은 자리에 머문 시간
+    fn waited(&self) -> Option<TimeDelta> {
+        Some(parse_time(&self.waiting.time)? - parse_time(&self.time)?)
+    }
+}
+
+/// [`Watched`]로 알릴 버스
+#[derive(Debug, Clone)]
+struct Watch {
+    start: String,
+    gap: Option<TimeDelta>,
+    /// 안 보인다고 이미 알림
+    lost: bool,
+}
+
+impl Watch {
+    fn new(start: &str, gap: Option<TimeDelta>) -> Self {
+        Self {
+            start: start.to_owned(),
+            gap,
+            lost: false,
+        }
+    }
 }
 
 /// 영업일이 바뀌는 시각 (`day::business_day_of`)
@@ -698,14 +818,21 @@ const BACK: usize = 3;
 const LATE: TimeDelta = TimeDelta::minutes(30);
 /// 운행 시간이 끝난 노선에서 버스 0대가 이만큼 이어지면 종점 도착을 더 기다리지 않는다 (DBR D139)
 const EMPTY: TimeDelta = TimeDelta::minutes(10);
-/// 운행시작으로 적은 뒤 이보다 오래 1번째 정류소를 떠나지 않았으면 차고지에서 일찍 잡힌 것 (DBR D145).
+/// 1번째 정류소에서 운행시작으로 적은 뒤 이보다 오래 안 보이다 2번째에서 잡히면 일찍 잡힌 것 (DBR D145).
 /// 노선 위치를 이보다 오래 못 받았으면 끊긴 것 (DBR D147).
 /// 1번째 다음에 3·4번째에서 잡히면, 지난 시간이 줄어든 남은 예상 시간보다 이만큼 넘게 길 때 일찍 잡힌 것 (DBR D148).
 /// 정상 버스는 그 차이가 5.0분 이하(5번째부터는 이 값에 가까워 보지 않는다)
 const EARLY: TimeDelta = TimeDelta::minutes(10);
 /// 1번째 정류소에서 이보다 멀리(km) 갔으면 떠난 것. 2번째에 닿을 때까지 API는 1번째로 알려 주므로
-/// 거리를 보지 않으면 길이 막힌 버스를 서 있는 것으로 잘못 본다 (DBR D158)
-const MOVED: f64 = 0.1;
+/// 거리를 보지 않으면 길이 막힌 버스를 서 있는 것으로 잘못 본다 (DBR D158).
+/// 차고지에서 자리를 옮기는 버스도 0.11, 드물게 0.155까지 움직인다 (12-09 응답 158번 중 21번, DBR D160)
+const MOVED: f64 = 0.15;
+/// 출발로 적은 자리에 이보다 오래 머물면 이동을 남긴다. 정상 버스는 길어도 2분 (DBR D160)
+const STILL: TimeDelta = TimeDelta::minutes(3);
+/// 이만큼의 정류소(1~4번째) 안에서만 앞차 간격을 재고 이동을 남긴다 (DBR D160)
+const WATCH_STOPS: usize = 4;
+/// 앞차 출발을 기억하는 시간
+const STARTS_KEPT: TimeDelta = TimeDelta::hours(2);
 
 impl Trip {
     /// 종점에 도착할 시간(마지막으로 본 뒤 남은 예상 시간+[`LATE`])이 지났는가 (DBR D099, DBR D119)
@@ -740,16 +867,24 @@ impl Trip {
         back || gone > long.max(LATE)
     }
 
-    /// 1번째 정류소에 있던 버스를 `at`(2번째 이후)에서 `seen`으로 보았을 때, 적은 출발이 [`EARLY`]보다 일렀으면 고친다.
+    /// 1번째 정류소에 있던 버스를 `at`(2번째 이후)에서 `seen`으로 보았을 때, 적은 출발이 일렀으면 (적은 것, 고칠 것).
+    /// 앞차와의 간격이 배차간격의 절반보다 짧거나, 떠나기 전에 다른 버스가 먼저 떠났을 때만 고친다.
+    /// 간격이 정상이면 떠난 뒤 길이 막힌 것일 수 있어 그대로 둔다 (DBR D160).
     /// 떠난 때는 1번째에서 움직이기 전 마지막으로 잡힌 때 (DBR D145, DBR D158).
     /// 움직이는 것을 못 봤고 그 뒤 2번째까지, 또는 3·4번째까지 가는 데 걸릴 시간보다
     /// 오래 안 보였으면 그사이 차고지에 있던 것이므로 지금 잡힌 정류소와 시각 (DBR D148).
     /// `eta`: 지금 남은 예상 초. 1번째에서보다 늘었으면 믿을 수 없는 값이라 비교하지 않는다.
-    fn early(&self, at: usize, eta: i64, seen: &Record) -> Option<Event> {
+    /// `starts`: 이 노선의 최근 (출발 시각, 차량번호).
+    fn early(
+        &self,
+        at: usize,
+        eta: i64,
+        seen: &Record,
+        starts: &[(NaiveDateTime, String)],
+    ) -> Option<(Record, Record)> {
         let start = self.start.as_ref()?;
-        let parse = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").ok();
-        let (first, last) = (parse(&start.time)?, parse(&self.last.time)?);
-        let away = parse(&seen.time)? - last;
+        let (first, last) = (parse_time(&start.time)?, parse_time(&self.last.time)?);
+        let away = parse_time(&seen.time)? - last;
         let still = start.waiting == self.last;
         let hidden = still
             && match at {
@@ -762,14 +897,62 @@ impl Trip {
             ..r.clone()
         };
         let new = departure(if hidden { seen } else { &start.waiting });
-        (parse(&new.time)? - first > EARLY).then(|| Event::DepartureFixed {
-            old: Record {
-                time: start.time.clone(),
-                ..departure(&self.last)
-            },
-            new,
-        })
+        let left = parse_time(&new.time)?;
+        let passed = starts
+            .iter()
+            .any(|(t, car)| *car != self.last.car && first < *t && *t < left);
+        let old = Record {
+            time: start.time.clone(),
+            ..departure(&self.last)
+        };
+        (left > first && (start.short || passed)).then_some((old, new))
     }
+}
+
+/// 1번째 정류소에 잡힌 버스의 출발: 새 바퀴(`prev` 없음)면 새로 적고, 아니면 움직이기 전 마지막 위치를 이어 간다.
+/// 앞차와의 간격이 짧거나 오래 머물면 `watch`에 넣는다 (DBR D160).
+fn at_first_stop(
+    route: &Route,
+    prev: Option<&Trip>,
+    last: &Record,
+    dist: f64,
+    starts: &[(NaiveDateTime, String)],
+    watch: &mut Option<Watch>,
+) -> Option<Start> {
+    let mut start = if let Some(trip) = prev {
+        trip.start.clone()?
+    } else {
+        let gap = gap(starts, last);
+        let short = gap.is_some_and(|g| route.is_short(g));
+        if short {
+            *watch = Some(Watch::new(&last.time, gap));
+        }
+        Start {
+            time: last.time.clone(),
+            dist,
+            waiting: last.clone(),
+            gap,
+            short,
+        }
+    };
+    if dist <= start.dist + MOVED {
+        start.waiting = last.clone();
+        if watch.is_none() && start.waited().is_some_and(|w| w > STILL) {
+            *watch = Some(Watch::new(&start.time, start.gap));
+        }
+    }
+    Some(start)
+}
+
+/// `last`에 출발한 버스와 바로 앞에 출발한 다른 버스의 간격 (DBR D160).
+fn gap(starts: &[(NaiveDateTime, String)], last: &Record) -> Option<TimeDelta> {
+    let time = parse_time(&last.time)?;
+    let before = starts.iter().filter(|s| s.1 != last.car && s.0 <= time);
+    before.map(|s| time - s.0).min()
+}
+
+fn parse_time(s: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").ok()
 }
 
 fn text<'a>(item: &'a Item, tag: &str) -> &'a str {

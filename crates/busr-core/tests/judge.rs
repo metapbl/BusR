@@ -160,6 +160,7 @@ fn capture_routes() -> Vec<(String, String)> {
 const CAPTURE: &str = "capture_20261217_135752";
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "기록 한 줄씩 재생하고 끝에서 견준다")]
 fn replay_matches_python() {
     let reader = BufReader::new(GzDecoder::new(
         File::open(fixture(&format!("{CAPTURE}.jsonl.gz"))).unwrap(),
@@ -176,6 +177,7 @@ fn replay_matches_python() {
     let mut client = Client::new(&server.base, "KEY1", "", TIMEOUT);
     let mut judge: Option<Judge> = None;
     let mut got = Vec::new();
+    let mut fixed = Vec::new();
     let (mut loaded, mut map_buses) = (Vec::new(), 0);
     for line in lines {
         let kind = line["type"].as_str().unwrap();
@@ -216,8 +218,16 @@ fn replay_matches_python() {
         };
         server.check(line["now"].as_str().unwrap());
         got.extend(records(&events));
-        // 실제 응답의 출발은 모두 제때 1번째 정류소를 떠났다: 고침·지움 없음 (DBR D145)
-        assert!(rows(&events).iter().all(|r| !r.1.starts_with("출발 ")));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::DepartureCancelled(_)))
+        );
+        for e in &events {
+            if let Event::DepartureFixed { old, new } = e {
+                fixed.push([new.car.clone(), old.time.clone(), new.time.clone()]);
+            }
+        }
         for e in &events {
             if let Event::RouteLoaded(r) = e {
                 loaded.push((r.name.clone(), r.stations.len(), r.rtype.clone()));
@@ -226,6 +236,11 @@ fn replay_matches_python() {
             }
         }
     }
+    // 앞차가 늦어 간격이 4분인 650 한 대만, 첫 정류소에 서 있던 57초만큼 고친다 (DBR D160)
+    assert_eq!(
+        fixed,
+        [["서울74사9325", "2026-12-17 14:01:03", "2026-12-17 14:02:00"]]
+    );
     // 지도 자료: 3개 노선 모두 정류소를 받았고, 버스 위치가 지도로 갔다
     assert_eq!(loaded.len(), 3, "{loaded:?}");
     assert!(
@@ -334,13 +349,19 @@ fn slst(rid: &str) -> Call {
     )
 }
 
+/// 앞차(서울0, 13:50)와 14:00의 간격 10분이 짧은 배차간격
 fn rinf(rid: &str) -> Call {
+    rinf_term(rid, "30")
+}
+
+fn rinf_term(rid: &str, term: &str) -> Call {
     call(
         "/busRouteInfo/getRouteInfo",
         &[("busRouteId", rid)],
         ok(&[vec![
             ("firstBusTm", "20261209043000"),
             ("lastBusTm", "20261209230000"),
+            ("term", term),
         ]]),
     )
 }
@@ -1134,66 +1155,219 @@ fn early_departure_moves_to_last_look_at_first_stop() {
     assert_eq!(got[1..], [row("14:24", "출발 고침", "A (01001)")]);
 }
 
+/// (분, [(차, 정류소, 정류소에서 이동한 km)])
+type Step<'a> = (u32, &'a [(&'a str, &'a str, &'a str)]);
+
+/// 앞차 서울0이 13:50에 떠난 노선(배차간격 `term`분)에서 갱신마다 `steps`를 본다.
+fn looks(term: &'static str, steps: &[Step]) -> Vec<Event> {
+    let server = Server::start();
+    let mut client = server.client();
+    let mut judge = Judge::new(at(14, 0));
+    let info = match term {
+        "15" => |rid: &str| rinf_term(rid, "15"),
+        "30" => |rid: &str| rinf_term(rid, "30"),
+        _ => |rid: &str| rinf_term(rid, ""),
+    };
+    init_with(&server, &mut client, &mut judge, &[("R1", "가")], info);
+    look_once(&server, &mut client, &mut judge);
+    let mut got = Vec::new();
+    for &(m, cars) in steps {
+        let items: Vec<Vec<(&str, &str)>> = cars
+            .iter()
+            .map(|&(car, stn, dist)| {
+                vec![
+                    ("plainNo", car),
+                    ("lastStnId", stn),
+                    ("lastStTm", "3600"),
+                    ("sectDist", dist),
+                    ("dataTm", ""),
+                ]
+            })
+            .collect();
+        let mut calls = vec![call(
+            "/buspos/getBusPosByRtid",
+            &[("busRouteId", "R1")],
+            ok(&items),
+        )];
+        if !cars.is_empty() {
+            calls.push(slst("R1"));
+        }
+        calls.push(pos2("R1", &[]));
+        server.expect(calls);
+        got.extend(judge.step(&mut client, at(14, m)));
+        server.check("갱신");
+    }
+    got
+}
+
 #[test]
 fn bus_moving_before_second_stop_is_not_early() {
-    // 서울1 한 대를 (분, 정류소, 정류소에서 이동한 km)로 차례로 본다
-    let look = |steps: &[(u32, &str, &str)]| {
-        let server = Server::start();
-        let mut client = server.client();
-        let mut judge = Judge::new(at(14, 0));
-        init(&server, &mut client, &mut judge, &[("R1", "가")]);
-        look_once(&server, &mut client, &mut judge);
-        let mut got = Vec::new();
-        for &(m, stn, dist) in steps {
-            let bus = vec![
-                ("plainNo", "서울1"),
-                ("lastStnId", stn),
-                ("lastStTm", "3600"),
-                ("sectDist", dist),
-                ("dataTm", ""),
-            ];
-            server.expect(vec![
-                call(
-                    "/buspos/getBusPosByRtid",
-                    &[("busRouteId", "R1")],
-                    ok(&[bus]),
-                ),
-                slst("R1"),
-                pos2("R1", &[]),
-            ]);
-            got.extend(rows(&judge.step(&mut client, at(14, m))));
-            server.check("갱신");
-        }
-        got
-    };
     let start = [row("14:00", "운행시작", "A (01001)")];
-    // 길이 막혀 2번째까지 10분 넘게 걸려도 바로 달리기 시작했으면 그대로 (12-30 BusR 361)
-    let got = look(&[
-        (0, "ST1", "0"),
-        (2, "ST1", "0.225"),
-        (8, "ST1", "0.785"),
-        (12, "ST1", "0.855"),
-        (13, "ST2", "0.029"),
-    ]);
-    assert_eq!(got, start);
+    // 앞차 간격이 짧아도, 길이 막혀 2번째까지 오래 걸려도 바로 달리기 시작했으면 그대로
+    let got = looks(
+        "30",
+        &[
+            (0, &[("서울1", "ST1", "0")]),
+            (2, &[("서울1", "ST1", "0.225")]),
+            (8, &[("서울1", "ST1", "0.785")]),
+            (12, &[("서울1", "ST1", "0.855")]),
+            (13, &[("서울1", "ST2", "0.029")]),
+        ],
+    );
+    assert_eq!(rows(&got), start);
     // 달리는 것을 본 뒤 10분 넘게 안 보여도 그대로
     for stn in ["ST2", "ST3"] {
-        let got = look(&[(0, "ST1", "0"), (2, "ST1", "0.225"), (14, stn, "0")]);
-        assert_eq!(got, start, "{stn}");
+        let got = looks(
+            "30",
+            &[
+                (0, &[("서울1", "ST1", "0")]),
+                (2, &[("서울1", "ST1", "0.225")]),
+                (14, &[("서울1", stn, "0")]),
+            ],
+        );
+        assert_eq!(rows(&got), start, "{stn}");
     }
-    // 차고지에 서 있다가 떠났으면 움직이기 전 마지막으로 잡힌 때로
-    let got = look(&[
-        (0, "ST1", "0.18"),
-        (5, "ST1", "0"),
-        (20, "ST1", "0.014"),
-        (22, "ST1", "0.451"),
-        (33, "ST1", "0.855"),
-        (34, "ST2", "0.029"),
-    ]);
-    assert_eq!(
-        got,
-        [start[0].clone(), row("14:20", "출발 고침", "A (01001)")]
+    // 차고지에 서 있다가 떠났으면 움직이기 전 마지막으로 잡힌 때로. 차고지에서 자리를 옮긴 것(0.11)은 서 있던 것
+    let got = looks(
+        "30",
+        &[
+            (0, &[("서울1", "ST1", "0")]),
+            (5, &[("서울1", "ST1", "0.11")]),
+            (6, &[("서울1", "ST1", "0.11")]),
+            (7, &[("서울1", "ST1", "0.451")]),
+            (8, &[("서울1", "ST2", "0.029")]),
+        ],
     );
+    assert_eq!(
+        rows(&got),
+        [start[0].clone(), row("14:06", "출발 고침", "A (01001)")]
+    );
+}
+
+#[test]
+fn departure_with_normal_gap_is_not_moved() {
+    // 떠나자마자 막혀 150m 안에 12분 있었던 정상 버스 (12-30 BusR 361). 앞차와 10분, 배차간격 15분
+    let stuck: &[Step] = &[
+        (0, &[("서울1", "ST1", "0")]),
+        (6, &[("서울1", "ST1", "0.05")]),
+        (12, &[("서울1", "ST1", "0.12")]),
+        (13, &[("서울1", "ST2", "0.029")]),
+    ];
+    let start = [row("14:00", "운행시작", "A (01001)")];
+    assert_eq!(rows(&looks("15", stuck)), start);
+    // 배차간격을 모르면 고치지 않는다
+    assert_eq!(rows(&looks("", stuck)), start);
+    // 앞차와의 간격이 배차간격의 절반보다 짧으면 고친다
+    assert_eq!(
+        rows(&looks("30", stuck))[1..],
+        [row("14:12", "출발 고침", "A (01001)")]
+    );
+    // 간격이 정상이어도 그사이 다른 버스가 먼저 떠났으면 고친다
+    let got = looks(
+        "15",
+        &[
+            (0, &[("서울1", "ST1", "0")]),
+            (8, &[("서울1", "ST1", "0"), ("서울2", "ST1", "0")]),
+            (12, &[("서울1", "ST1", "0"), ("서울2", "ST2", "0")]),
+            (14, &[("서울1", "ST2", "0"), ("서울2", "ST2", "0.3")]),
+        ],
+    );
+    assert_eq!(
+        rows(&got),
+        [
+            start[0].clone(),
+            row("14:08", "운행시작", "A (01001)"),
+            row("14:12", "출발 고침", "A (01001)"),
+        ]
+    );
+    // 고친 출발이 다음 차의 앞차 간격이 된다: 14:12에서 6분 뒤라 배차간격 15분의 절반보다 짧음
+    let got = looks(
+        "15",
+        &[
+            (0, &[("서울1", "ST1", "0")]),
+            (8, &[("서울1", "ST1", "0"), ("서울2", "ST2", "0")]),
+            (12, &[("서울1", "ST1", "0")]),
+            (13, &[("서울1", "ST2", "0")]),
+            (18, &[("서울3", "ST1", "0")]),
+        ],
+    );
+    let gap = got.iter().find_map(|e| {
+        if let Event::Watched(w) = e
+            && w.car == "서울3"
+        {
+            w.gap
+        } else {
+            None
+        }
+    });
+    assert_eq!(gap, Some(chrono::TimeDelta::minutes(6)));
+}
+
+#[test]
+fn strange_departure_is_watched_until_fifth_stop() {
+    let seen = |events: &[Event]| -> Vec<(String, usize)> {
+        events
+            .iter()
+            .filter_map(|e| {
+                if let Event::Watched(w) = e {
+                    Some(
+                        w.look
+                            .as_ref()
+                            .map_or(("-".into(), 0), |l| (l.time[11..16].to_owned(), l.nth)),
+                    )
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    let want = |list: &[(&str, usize)]| -> Vec<(String, usize)> {
+        list.iter().map(|(t, n)| ((*t).to_owned(), *n)).collect()
+    };
+    // 앞차 간격이 짧으면 처음부터. 안 보이면 한 번만 남긴다
+    let got = looks(
+        "30",
+        &[
+            (0, &[("서울1", "ST1", "0")]),
+            (1, &[]),
+            (2, &[]),
+            (3, &[("서울1", "ST1", "0")]),
+            (4, &[("서울1", "ST4", "0")]),
+            (5, &[("서울1", "ST5", "0")]),
+            (6, &[("서울1", "ST5", "0.1")]),
+        ],
+    );
+    assert_eq!(
+        seen(&got),
+        want(&[
+            ("14:00", 1),
+            ("-", 0),
+            ("14:03", 1),
+            ("14:04", 4),
+            ("14:05", 5)
+        ])
+    );
+    // 간격이 정상이면 제자리에 3분 넘게 머문 때부터
+    let got = looks(
+        "15",
+        &[
+            (0, &[("서울1", "ST1", "0")]),
+            (3, &[("서울1", "ST1", "0")]),
+            (4, &[("서울1", "ST1", "0")]),
+            (5, &[("서울1", "ST2", "0")]),
+        ],
+    );
+    assert_eq!(seen(&got), want(&[("14:04", 1), ("14:05", 2)]));
+    // 정상 버스는 남기지 않는다
+    let got = looks(
+        "15",
+        &[
+            (0, &[("서울1", "ST1", "0")]),
+            (1, &[("서울1", "ST1", "0.3")]),
+            (2, &[("서울1", "ST2", "0")]),
+        ],
+    );
+    assert_eq!(seen(&got), []);
 }
 
 /// `from`부터 `to`까지 10분마다 버스가 안 보이는 갱신
@@ -1260,12 +1434,8 @@ fn departure_that_never_left_first_stop_is_removed_at_stop() {
 #[test]
 fn normal_departure_is_not_moved() {
     let start = [row("14:00", "운행시작", "A (01001)")];
-    // 10분까지는 그대로
-    let got = trip_records(&[
-        ((14, 0), "ST1", 60),
-        ((14, 9), "ST1", 60),
-        ((14, 10), "ST2", 58),
-    ]);
+    // 안 보이다 10분 안에 2번째에 나타나면 그대로
+    let got = trip_records(&[((14, 0), "ST1", 60), ((14, 10), "ST2", 58)]);
     assert_eq!(got, start);
     // 신호가 끊겼다가 3번째 이후에 나타나도 그곳까지 갈 시간만큼 지났으면 그대로 (DBR D148)
     for (m, stn, eta) in [

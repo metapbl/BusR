@@ -487,6 +487,7 @@ fn rest_limits_change_at_two_and_four_hours() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "탭 하나의 칸을 위에서부터 본다")]
 fn trip_tab_has_date_route_info_and_one_row_per_trip() {
     let dir = temp_dir("analyze-trips");
     let records = records("운행기록_간선_650_20261125");
@@ -503,6 +504,7 @@ fn trip_tab_has_date_route_info_and_one_row_per_trip() {
         stops: 113,
         first: "기점 (01001)".into(),
         last: "종점 (01002)".into(),
+        hours: "첫차 04:00  ·  막차 22:10  ·  배차간격 6분".into(),
     });
     let first = analysis.sheets[i].trips()[0].clone();
     let out = dir.join("done.xlsx");
@@ -544,7 +546,11 @@ fn trip_tab_has_date_route_info_and_one_row_per_trip() {
     let last = 5 + analysis.sheets[i].trips().len();
     let average = |c| Cell::Formula(format!("IFERROR(ROUND(AVERAGE({c}6:{c}{last}), 0), \"\")"));
     assert_eq!((&grid[2][6], &grid[2][9]), (&average("G"), &average("J")));
-    assert!(matches!(&grid[3][0], Cell::Text(t) if t.contains("8시간 이상 60분")));
+    assert!(matches!(&grid[3][3], Cell::Text(t) if t.contains("8시간 이상 60분")));
+    assert_eq!(
+        grid[3][0],
+        txt("첫차 04:00  ·  막차 22:10  ·  배차간격 6분")
+    );
     assert_eq!(grid[3][6], txt("여객자동차운수사업법 (바퀴마다)"));
     assert_eq!(grid[3][9], txt("근로기준법 (근무마다)"));
     assert_eq!(

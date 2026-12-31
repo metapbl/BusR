@@ -556,12 +556,24 @@ impl Session {
             .routes()
             .iter()
             .map(|r| {
+                let part = |name: &str, v: &str, unit: &str| {
+                    (!v.trim().is_empty()).then(|| format!("{name} {}{unit}", v.trim()))
+                };
+                let hours: Vec<String> = [
+                    part("첫차", r.first_bus.as_deref().unwrap_or(""), ""),
+                    part("막차", r.last_bus.as_deref().unwrap_or(""), ""),
+                    part("배차간격", &r.term, "분"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
                 let info = RouteInfo {
                     kind: type_label(&r.rtype).to_owned(),
                     length: r.length.clone(),
                     stops: r.stations.len(),
                     first: stop(r.first_stop()),
                     last: stop(r.last_stop()),
+                    hours: hours.join("  ·  "),
                 };
                 (r.name.chars().take(31).collect(), info)
             })

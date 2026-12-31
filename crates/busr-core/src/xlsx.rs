@@ -78,6 +78,8 @@ pub struct RouteInfo {
     /// 기점·종점 "이름 (번호)"
     pub first: String,
     pub last: String,
+    /// "첫차 04:00  ·  막차 22:10  ·  배차간격 6분" (모르는 것은 뺌, DBR D161)
+    pub hours: String,
 }
 
 #[derive(Debug)]
@@ -465,7 +467,8 @@ fn write_trip_sheets(
         ws.set_row_height(0, 24)?;
         // 엑셀 행 번호(1부터): 첫 바퀴·마지막 바퀴
         write_trip_banner(ws, sheet, TRIP_TOP + 1, last + 1)?;
-        write_trip_header(ws, width, !shifts.is_empty())?;
+        let hours = sheet.info.as_ref().map_or("", |i| i.hours.as_str());
+        write_trip_header(ws, width, !shifts.is_empty(), hours)?;
         let pm: Vec<bool> = shifts
             .iter()
             .flat_map(|s| std::iter::repeat_n(s.part == Some(Part::Pm), s.trips))
@@ -507,11 +510,13 @@ fn write_trip_sheets(
     Ok(())
 }
 
-/// 바퀴 탭 머리글(5행)과 그 위 판정 법 이름(4행). `width`: 바퀴 열의 끝, `labor`: 근무별 근로기준법 열이 있다
+/// 바퀴 탭 머리글(5행)과 그 위 첫차·막차·배차간격, 필요한 휴식, 판정 법 이름(4행).
+/// `width`: 바퀴 열의 끝, `labor`: 근무별 근로기준법 열이 있다
 fn write_trip_header(
     ws: &mut rust_xlsxwriter::Worksheet,
     width: u16,
     labor: bool,
+    hours: &str,
 ) -> Result<(), rust_xlsxwriter::XlsxError> {
     const NAMES: [&str; 9] = [
         "차량번호",
@@ -539,6 +544,13 @@ fn write_trip_header(
         .set_border(FormatBorder::Medium)
         .set_border_bottom(FormatBorder::Thin);
     let (top, row) = (TRIP_TOP - 2, TRIP_TOP - 1);
+    let cell = Format::new()
+        .set_align(FormatAlign::Center)
+        .set_align(FormatAlign::VerticalCenter)
+        .set_shrink()
+        .set_border(FormatBorder::Medium);
+    let bold = cell.clone().set_font_size(10).set_bold();
+    ws.merge_range(top, 0, top, 2, hours, &bold)?;
     if width == 8 {
         ws.merge_range(top, 6, top, 8, "여객자동차운수사업법 (바퀴마다)", &group)?;
         let mut note =
@@ -547,13 +559,8 @@ fn write_trip_header(
         if labor {
             note.push_str(" / 근로기준법: 총 운행 4시간 이상 30분, 8시간 이상 60분");
         }
-        let small = Format::new()
-            .set_font_size(9)
-            .set_font_color(0x59_59_59)
-            .set_align(FormatAlign::Center)
-            .set_align(FormatAlign::VerticalCenter)
-            .set_shrink();
-        ws.merge_range(top, 0, top, 5, &note, &small)?;
+        let small = cell.set_font_size(8).set_font_color(0x59_59_59);
+        ws.merge_range(top, 3, top, 5, &note, &small)?;
     }
     let shift_names: &[&str] = if labor {
         ws.merge_range(top, 9, top, 11, "근로기준법 (근무마다)", &group)?;
@@ -1135,7 +1142,7 @@ const METHOD: [Block; 11] = [
     (
         "",
         1,
-        "getRouteInfo : 노선 종류(routeType), 길이(length), 첫차(firstBusTm), 막차(lastBusTm)",
+        "getRouteInfo : 노선 종류(routeType), 길이(length), 첫차(firstBusTm), 막차(lastBusTm), 배차간격(term)",
     ),
     (
         "",
@@ -1155,7 +1162,7 @@ const METHOD: [Block; 11] = [
     (
         "시작 시각\n고침",
         3,
-        "운행 시작으로 적은 뒤 10분 넘게 첫 정류소를 떠나지 않은 버스는, 실제로는 출발하지 않았지만 차고지에서 일찍 잡힌 것으로 보고, 첫 정류소에서 움직이기 전 마지막으로 잡힌 시각으로 고칩니다.\n그 뒤 2~4번째 정류소에서 처음 잡히면 그 시각으로 고치고, 끝내 떠나지 않은 버스의 운행 시작은 지웁니다.",
+        "앞차와의 간격이 배차간격의 절반보다 짧거나, 첫 정류소를 떠나기 전에 다른 버스가 먼저 출발했으면 차고지에서 일찍 잡힌 것으로 보고, 첫 정류소에서 움직이기 전 마지막으로 잡힌 시각으로 고칩니다.\n10분 넘게 안 보이다 2~4번째 정류소에서 잡히면 그 시각으로 고치고, 끝내 떠나지 않은 버스의 운행 시작은 지웁니다.",
     ),
     (
         "운행 종료",

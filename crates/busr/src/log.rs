@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 
 use busr_core::corp::CorpError;
 use busr_core::day::log_name;
-use busr_core::judge::Event;
+use busr_core::judge::{Event, Watched};
 use busr_core::record::SaveError;
 use busr_core::session::Update;
 use chrono::{Local, NaiveDateTime, NaiveTime};
@@ -112,6 +112,23 @@ pub fn lines(update: &Update) -> Vec<String> {
     }
 }
 
+/// 출발이 이상한 버스의 이동 (로그 파일에만, DBR D160)
+fn watched_line(w: &Watched) -> String {
+    let gap = w.gap.map_or("없음".into(), |g| {
+        format!("{}분 {}초 전", g.num_minutes(), g.num_seconds() % 60)
+    });
+    let look = w.look.as_ref().map_or("안 보임".into(), |l| {
+        format!(
+            "{} {}번째 정류소에서 {}km, 남은 시간 {}초",
+            l.time, l.nth, l.dist, l.eta
+        )
+    });
+    format!(
+        "[관찰] {} {} 출발 {} (앞차 {gap}) → {look}",
+        w.route, w.car, w.start
+    )
+}
+
 fn event_line(e: &Event) -> Option<String> {
     Some(match e {
         Event::Record { record, status } => format!("★ {} {} → {status}", record.route, record.car),
@@ -152,7 +169,7 @@ fn event_line(e: &Event) -> Option<String> {
             format!("[경고] [{route}] 정류소 목록 API 실패 → 출발·도착 판정 비활성")
         }
         Event::Skipped { route } => format!("[경고] {route} 응답 오류 → 이번 갱신 건너뜀"),
-        Event::Map { .. } | Event::MapCleared { .. } => return None,
+        Event::Map { .. } | Event::MapCleared { .. } | Event::Watched(_) => return None,
     })
 }
 
@@ -280,6 +297,10 @@ impl Log {
     /// 알림을 로그에 쓴다. 같은 노선의 `Skipped`가 이어지면 처음 한 번만, 그 노선 응답이 다시 오면
     /// `{노선} 응답 정상` 한 줄 (DBR D059).
     pub fn update(&mut self, time: NaiveTime, update: &Update) {
+        if let Update::Judge(Event::Watched(w)) = update {
+            self.write(Local::now().date_naive().and_time(time), &watched_line(w));
+            return;
+        }
         if let Update::Judge(e) = update {
             if let Event::Skipped { route } = e
                 && !self.skipping.insert(route.clone())
@@ -308,7 +329,7 @@ mod tests {
     use std::path::PathBuf;
 
     use busr_core::analyze::{RouteRules, analyze};
-    use busr_core::judge::Route;
+    use busr_core::judge::{Look, Route};
     use busr_core::record::{Done, ReanalyzeError, Recorder};
     use busr_core::xlsx::{ReadError, Record};
     use chrono::NaiveDate;
@@ -600,6 +621,46 @@ mod tests {
         assert_eq!(
             text,
             format!("[{date} 12:00:00] 첫 줄\n[{date} 12:00:00] 다시 켠 뒤\n")
+        );
+        std::fs::remove_dir_all(&dir).expect("지우기");
+    }
+
+    #[test]
+    fn watched_bus_goes_only_to_log_file() {
+        let dir = std::env::temp_dir().join(format!("busr-log-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("임시 폴더");
+        let mut log = Log::new(Some(dir.clone()));
+        let seen = Watched {
+            route: "1020".into(),
+            car: "서울74사4236".into(),
+            start: "2026-12-31 08:18:24".into(),
+            gap: Some(chrono::TimeDelta::seconds(121)),
+            look: Some(Look {
+                time: "2026-12-31 08:19:24".into(),
+                nth: 1,
+                dist: "0.012".into(),
+                eta: "4800".into(),
+            }),
+        };
+        let lost = Watched {
+            gap: None,
+            look: None,
+            ..seen.clone()
+        };
+        log.update(t(43200), &judge(Event::Watched(seen)));
+        log.update(t(43200), &judge(Event::Watched(lost)));
+        log.stop_saving();
+        assert_eq!(log.lines().count(), 0);
+        let noon = Local::now().date_naive().and_time(t(43200));
+        let text = std::fs::read_to_string(dir.join(log_name(noon))).expect("로그 파일");
+        let date = noon.format("%Y-%m-%d");
+        assert_eq!(
+            text,
+            format!(
+                "[{date} 12:00:00] [관찰] 1020 서울74사4236 출발 2026-12-31 08:18:24 (앞차 2분 1초 전) → 2026-12-31 08:19:24 1번째 정류소에서 0.012km, 남은 시간 4800초\n\
+                 [{date} 12:00:00] [관찰] 1020 서울74사4236 출발 2026-12-31 08:18:24 (앞차 없음) → 안 보임\n"
+            )
         );
         std::fs::remove_dir_all(&dir).expect("지우기");
     }
