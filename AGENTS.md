@@ -8,7 +8,7 @@
 - `docs/` — PRD·진행·결정. 서울시 API 활용가이드 docx와 노선·정류소 xlsx
 - `assets/` — 아이콘
 - `crates/busr-core/` — 판정·저장·분석 (화면 없음, 자동 테스트 대상). DBR `dbr-core` 복사, 4f69d18까지 따라감 (D002, D022)
-- `crates/busr/` — egui 화면과 실행 파일(`BusR.exe`, D030). DBR `dbr` 복사(4f69d18까지 따라감)를 서울판으로 바꾸는 중(계획 2). keyring `Seoul_Bus_Drive_Recorder`, ini `Seoul_Bus_Config.ini`(실행 파일 폴더, D018)
+- `crates/busr/` — egui 화면과 실행 파일(`BusR.exe`, D030). DBR `dbr` 복사(4f69d18까지 따라감)를 서울판으로 바꾸는 중(계획 2). keyring `Seoul_Bus_Drive_Recorder`, ini `busr.ini`(실행 파일 폴더, D043)
 
 ## 명령
 - 전체 테스트: `cargo test --workspace` · 빠른 확인: `cargo check -p busr-core` · 테스트 하나: `cargo test -p busr-core {이름 일부}`
@@ -37,4 +37,4 @@
 ## 작업 기록
 - 커밋은 작업당 1개, 한국어 한 줄, main에서. 커밋·푸시 전에 묻는다.
 - 새 결정은 DECISIONS에. 세션이 끝날 때 PROGRESS 머리를 고친다.
-- 비밀 파일을 읽지 않는다: `.env`, `.env.*`, `*.pem`, `*.key`, `Seoul_Bus_Config.ini`(dist 안 것 포함).
+- 비밀 파일을 읽지 않는다: `.env`, `.env.*`, `*.pem`, `*.key`, `busr.ini`와 옛 이름 `Seoul_Bus_Config.ini`(dist 안 것 포함).

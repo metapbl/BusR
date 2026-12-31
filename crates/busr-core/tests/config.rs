@@ -88,7 +88,7 @@ fn config_load_favorites_matches_python() {
 fn config_save_favorites_like_python() {
     let golden = golden();
     let dir = temp_dir("config-fav");
-    let path = dir.join("Seoul_Bus_Config.ini");
+    let path = dir.join("busr.ini");
     fs::copy(Path::new(CASES).join("values.ini"), &path).unwrap();
     let mut c = Config::load(&path);
     c.favorites = serde_json::from_value(golden["fav_save"].clone()).unwrap();
@@ -121,7 +121,7 @@ fn config_save_favorites_like_python() {
 /// 즐겨찾기를 고치지 않은 창의 저장은 다른 창이 더한 즐겨찾기를 지우지 않는다 (D005)
 #[test]
 fn config_save_keeps_favorites_of_other_window() {
-    let path = temp_dir("config-fav-windows").join("Seoul_Bus_Config.ini");
+    let path = temp_dir("config-fav-windows").join("busr.ini");
     let mut other = Config::load(&path);
     let mut c = other.clone();
     c.favorites
@@ -137,7 +137,7 @@ fn config_save_keeps_favorites_of_other_window() {
 #[test]
 fn config_save_keeps_broken_favorites() {
     let dir = temp_dir("config-fav-broken");
-    let path = dir.join("Seoul_Bus_Config.ini");
+    let path = dir.join("busr.ini");
     let broken = r#"data = [{"route_id": "100100097", "name": "650""#;
     for name in ["fav_broken", "fav_empty"] {
         fs::copy(Path::new(CASES).join(format!("{name}.ini")), &path).unwrap();
@@ -195,7 +195,7 @@ fn config_save_keeps_what_python_writes() {
     let interval = golden["changes"]["refresh_interval"].as_u64().unwrap();
     let dir = temp_dir("config-save");
     for name in ["values", "syntax"] {
-        let path = dir.join("Seoul_Bus_Config.ini");
+        let path = dir.join("busr.ini");
         fs::copy(Path::new(CASES).join(format!("{name}.ini")), &path).unwrap();
         let mut c = Config::load(&path);
         c.refresh_interval = interval;
@@ -223,13 +223,13 @@ fn config_save_keeps_what_python_writes() {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, ["Seoul_Bus_Config.ini"], "임시 파일이 남지 않음");
+        assert_eq!(names, ["busr.ini"], "임시 파일이 남지 않음");
     }
 }
 
 #[test]
 fn config_save_new_file_round_trip() {
-    let path = temp_dir("config-new").join("Seoul_Bus_Config.ini");
+    let path = temp_dir("config-new").join("busr.ini");
     let mut c = Config {
         autostart: false,
         source_sheet: true,
@@ -263,7 +263,7 @@ fn config_save_new_file_round_trip() {
 
 #[test]
 fn config_rules_keep_good_lines_and_removed_routes() {
-    let path = temp_dir("config-rules").join("Seoul_Bus_Config.ini");
+    let path = temp_dir("config-rules").join("busr.ini");
     let ini = "[routes]\nselected = 1:650\n\n[route_rules]\n650 = 5, 3\n9401 = x,2\n143 = 4\n6630 = 6,3\n";
     fs::write(&path, ini).unwrap();
     let mut c = Config::load(&path);
@@ -291,7 +291,7 @@ fn config_rules_keep_good_lines_and_removed_routes() {
 /// 창 둘이 한 ini를 쓸 때(D005): 저장은 그 창에서 고친 노선의 횟수·교대만 바꾼다
 #[test]
 fn config_save_keeps_rules_of_other_window() {
-    let path = temp_dir("config-rules-two").join("Seoul_Bus_Config.ini");
+    let path = temp_dir("config-rules-two").join("busr.ini");
     fs::write(&path, "[route_rules]\n650 = 5,3\n143 = 4,2\n").unwrap();
     let (mut a, mut b) = (Config::load(&path), Config::load(&path));
     b.rules[0].1 = (6, 3);
@@ -312,7 +312,7 @@ fn config_save_keeps_rules_of_other_window() {
 #[test]
 fn config_save_keeps_unreadable_file() {
     let dir = temp_dir("config-bad");
-    let path = dir.join("Seoul_Bus_Config.ini");
+    let path = dir.join("busr.ini");
     let before = fs::read(Path::new(CASES).join("dup_key.ini")).unwrap();
     fs::write(&path, &before).unwrap();
     assert!(matches!(
@@ -325,7 +325,7 @@ fn config_save_keeps_unreadable_file() {
 /// 노선 목록과 체크 (D014·D023): 체크를 풀어도 목록에 남고, 다시 켜면 제자리, 지우면 둘 다에서 빠진다
 #[test]
 fn config_route_list_check_and_remove() {
-    let path = temp_dir("config-list").join("Seoul_Bus_Config.ini");
+    let path = temp_dir("config-list").join("busr.ini");
     let names = |list: &[(String, String)]| {
         let names: Vec<&str> = list.iter().map(|(_, n)| n.as_str()).collect();
         names.join(" ")

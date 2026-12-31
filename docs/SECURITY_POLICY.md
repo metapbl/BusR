@@ -22,7 +22,7 @@ Status: approved (2026-12-17) | Level: basic | Updated: 2026-12-23
 | 데이터 | 등급 | 저장 위치 | 저장 보호 | 전송 | 로그·화면 | 보관 |
 |---|---|---|---|---|---|---|
 | API 인증키(메인·보조) | 자격증명 | OS 보관소, DBR과 다른 항목 [U] (D008) | OS 보관소 암호화 | http 쿼리 문자열(서울시 API 방식상 URL에 실림) | 로그·화면·파일·오류 메시지에 평문 금지, 입력창에만(기본 가림) [U] (DBR D014·D069) | 사용자가 바꾸거나 지울 때까지 |
-| 설정(ini: 고른 노선·즐겨찾기·옵션·갱신 주기) | 내부 | 실행 파일 폴더 `Seoul_Bus_Config.ini` | 없음 | - | 제한 없음 | 사용자 삭제 시까지 |
+| 설정(ini: 고른 노선·즐겨찾기·옵션·갱신 주기) | 내부 | 실행 파일 폴더 `busr.ini`(옛 이름 `Seoul_Bus_Config.ini`) | 없음 | - | 제한 없음 | 사용자 삭제 시까지 |
 | 운행 기록 엑셀(실시간·`_완료`·임시) | 공개(공공데이터 가공, 차량번호 포함) | 실행 파일 폴더 | 없음 | - | 제한 없음 | 사용자 관리, 임시 파일은 끝나면 삭제 |
 | 화면 기록 표·로그(차량번호 포함) | 공개 | 메모리 | - | - | 인증키 금지 | 종료 시 사라짐 |
 | 로그 파일(`운행기록_YYYYMMDD_로그.txt`, 화면 로그와 같은 줄, DBR D114) | 공개(차량번호 포함) | 실행 파일 폴더 | 없음 | - | 인증키 금지 | 사용자 관리 |
@@ -52,6 +52,6 @@ Status: approved (2026-12-17) | Level: basic | Updated: 2026-12-23
 - 절차: metarche security.md §7 기본 절차를 따른다. 인증키 노출이 의심되면 사용자에게 재발급을 안내한다. [AI]
 
 ## 10. 에이전트 적용
-- 거부 규칙: `.claude/settings.json` permissions.deny — `.env`, `.env.*`(`.env.example` 제외), `*.pem`, `*.key`, `Seoul_Bus_Config.ini`(하위 폴더 포함) 읽기, `Seoul_Bus_Config.ini` 고치기. AGENTS.md 비밀 파일 규칙도 같음. 한계: `grep -r`·스크립트를 통한 간접 읽기는 못 막는다
+- 거부 규칙: `.claude/settings.json` permissions.deny — `.env`, `.env.*`(`.env.example` 제외), `*.pem`, `*.key`, `busr.ini`·`Seoul_Bus_Config.ini`(하위 폴더 포함) 읽기, 두 파일 고치기. AGENTS.md 비밀 파일 규칙도 같음. 한계: `grep -r`·스크립트를 통한 간접 읽기는 못 막는다
 - 먼저 묻기: `git commit`·`git push`·`cargo update`·`cargo clean`·`cargo build --release`·`cargo install` (permissions.ask)
 - 파일별 보안 검사: 없음(기본 등급). 의존성은 `cargo audit`

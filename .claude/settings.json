@@ -26,7 +26,10 @@
       "Read(*.key)",
       "Read(Seoul_Bus_Config.ini)",
       "Read(**/Seoul_Bus_Config.ini)",
-      "Edit(Seoul_Bus_Config.ini)"
+      "Edit(Seoul_Bus_Config.ini)",
+      "Read(busr.ini)",
+      "Read(**/busr.ini)",
+      "Edit(busr.ini)"
     ]
   },
   "hooks": {
